@@ -1,8 +1,8 @@
 - id: yuri_ch_analyzer
   name: Yuri's CH Analyzer
   metadata:
-    description: Generate a funscript from a recurring audio click using a selectable motion profile.
-  version: 1.4.0
+    description: Generate a funscript from a recurring audio cue using a selectable motion profile.
+  version: 1.5.0
   date: 2026-12-15 00:00:00
-  path: packages/yuri_ch_analyzer-1.4.0.zip
-  sha256: 4984a465123974fdcc94742528d457cbb413cd5281fed3fc04c106a18d6e35a3
+  path: packages/yuri_ch_analyzer-1.5.0.zip
+  sha256: 994f6e674765ea0c078ef04a664a7313218be0487307b4e26f8f683c737c83be

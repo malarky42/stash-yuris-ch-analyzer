@@ -15,6 +15,7 @@ FILES = (
     "task.py",
     "speed_limits.json",
     "analyzers/__init__.py",
+    "analyzers/audio_v3.py",
     "analyzers/audio_v2/__init__.py",
     "analyzers/audio_v2/detector.py",
     "analyzers/audio_v2/selection.py",
@@ -53,7 +54,7 @@ def build():
     index = f"""- id: yuri_ch_analyzer
   name: Yuri's CH Analyzer
   metadata:
-    description: Generate a funscript from a recurring audio click using a selectable motion profile.
+    description: Generate a funscript from a recurring audio cue using a selectable motion profile.
   version: {version}
   date: 2026-12-15 00:00:00
   path: {path}

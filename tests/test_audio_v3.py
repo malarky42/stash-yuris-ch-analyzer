@@ -3,44 +3,46 @@ import pytest
 from analyzers import audio_v3
 
 
-def samples():
-    y = np.zeros(48 * 32000, dtype=np.float32)
-    times = list(range(500, 48000, 500))
-    rng = np.random.default_rng(47)
-    burst = rng.normal(size=900) * np.hanning(900)
-    for t in times:
-        y[t * 32 : t * 32 + 900] = burst
+def scene(kind):
+    y = np.zeros(48 * 32000, dtype="f")
+    t = np.arange(4800) / 32000
+    if kind == "chirp":
+        cue = np.sin(2 * np.pi * (1800 * t - 6000 * t * t)) * np.exp(-50 * t)
+    elif kind == "click":
+        cue = np.sin(2 * np.pi * 5100 * t) * np.exp(-200 * t)
+    else:
+        cue = np.exp(-t * 22) * np.sin(
+            2 * np.pi * (80 * t + 10 * (1 - np.exp(-40 * t)))
+        )
+    times = np.arange(480, 47700, 493)
+    for ms in times:
+        y[ms * 32 : ms * 32 + len(t)] = cue
     return y, times
 
 
-def proposals(times):
-    return {"candidates": [{"time_s": t / 1000} for t in times], "band_hz": 5000}
-
-
-@pytest.mark.parametrize("winner", ["spectral", "kick"])
-def test_repeated_waveform_wins_over_denser_false_track(winner):
-    y, times = samples()
-    other = list(range(125, 48000, 250))
-    a, b = (times, other) if winner == "spectral" else (other, times)
-    result = audio_v3.select(y, proposals(a), {"hits_ms": b})
-    assert result["hits_ms"] == times
-    assert result["diagnostics"]["selected"] == winner
-    assert result["diagnostics"][winner]["votes"] == 4
+@pytest.mark.parametrize("kind", ["click", "kick", "chirp"])
+def test_repeated_sounds_across_chunk_boundary(kind):
+    y, times = scene(kind)
+    result = audio_v3.analyze(y)
+    np.testing.assert_allclose(result["hits_ms"], times, atol=15, rtol=0)
+    assert result["diagnostics"]["bands"]
 
 
 def test_local_repetition_abstains():
-    y, times = samples()
+    y, _ = scene("chirp")
     y[24 * 32000 :] = 0
-    assert audio_v3.select(y, proposals(times), {"hits_ms": []})["hits_ms"] == []
-
-
-def test_identical_proposals_are_not_merged():
-    y, times = samples()
-    r = audio_v3.select(y, proposals(times), {"hits_ms": times})
-    assert r["hits_ms"] == times
-    assert r["diagnostics"]["agreement_35ms"] == len(times)
-    assert audio_v3.agreement([100, 120], [110]) == 1
+    assert audio_v3.analyze(y)["hits_ms"] == []
 
 
 def test_silence_abstains():
     assert audio_v3.analyze(np.zeros(48 * 32000, dtype="f"))["hits_ms"] == []
+
+
+def test_unrelated_noise_abstains():
+    y = np.random.default_rng(719).normal(0, 0.08, 48 * 32000).astype("f")
+    assert not audio_v3.analyze(y)["hits_ms"]
+
+
+def test_short_input():
+    with pytest.raises(ValueError):
+        audio_v3.analyze(np.zeros(47 * 32000, dtype="f"))

@@ -1,6 +1,6 @@
 # Yuri's CH Analyzer
 
-Generate a funscript from a recurring click in a scene’s audio. The plugin compares separated excerpts, learns a shared sound, then scans the recording from the beginning. It works without a visible beat bar or a reference script.
+Generate a funscript from a recurring cue in a scene’s audio. The plugin compares separated excerpts, learns a shared sound, then scans the recording from the beginning. It works without a visible beat bar or a reference script.
 
 ## Install in Stash
 
@@ -13,7 +13,7 @@ Generate a funscript from a recurring click in a scene’s audio. The plugin com
 
 **Upgrading from 1.2.0 or earlier** — Stash treats `yuri_ch_analyzer` as a separate plugin. Back up any modified presets, install the new ID, then disable the old `ch_audio` entry before generating scripts. Refresh the browser. Existing media and scripts require no migration. The new plugin reuses a compatible `ch-audio-deps` folder when present.
 
-For a manual install, extract [the plugin ZIP](packages/yuri_ch_analyzer-1.4.0.zip) **inside a folder named yuri_ch_analyzer** under your Stash plugins directory. The descriptor belongs at `yuri_ch_analyzer/yuri_ch_analyzer.yml`. For Docker, use a persistent plugins mount.
+For a manual install, extract [the plugin ZIP](packages/yuri_ch_analyzer-1.5.0.zip) **inside a folder named yuri_ch_analyzer** under your Stash plugins directory. The descriptor belongs at `yuri_ch_analyzer/yuri_ch_analyzer.yml`. For Docker, use a persistent plugins mount.
 
 ## Requirements
 
@@ -23,7 +23,7 @@ The check reports the plugin process UID, installed library versions, FFmpeg ava
 
 When setup is possible, review the proposed steps and press **Install dependencies** to confirm. Stash queues the work and checks again afterward. With pip, prebuilt NumPy and SciPy packages are stored in the Stash configuration directory under `yuri-ch-analyzer-deps`, separated by Python version and platform. Persist that directory across container replacements. On Alpine without pip the installer can use apk. On Debian it can add pip with apt-get. Missing FFmpeg requires system package access. System packages need a writable container with root access and may be lost on recreation. Scene generation never installs packages.
 
-The Stash process needs NumPy 2 and SciPy 1.16 or newer, FFmpeg on PATH, a writable media folder and writable temporary storage. Budget about 346 MB of temporary disk per hour of video for Audio v1 or 461 MB for Audio v2. The renderer, detector and six profiles are bundled. No CH Player installation, API key or separate service is needed.
+The Stash process needs NumPy 2 and SciPy 1.16 or newer, FFmpeg on PATH, a writable media folder and writable temporary storage. Budget about 346 MB of temporary disk per hour of video for Audio v1 or 461 MB for Audio v2 and v3. The renderer, detector and six profiles are bundled. No CH Player installation, API key or separate service is needed.
 
 ## Manual fallback
 
@@ -44,7 +44,10 @@ Use a Python version supported by the installed dependencies. For a container, i
 Open the three-dot **Operations** menu in the scene’s left pane and select **Audio funscript…**. Choose an analyzer, motion profile and speed limit, then press **Generate**. The browser remembers the last submitted choices. The defaults are Audio v1, Favorite 1 - Simplified and 800 mm/s (708 points/s at CH Player's 112.993 mm travel).
 
 - **Audio v1 · Recurring click** uses the original detector. Try this first for a consistent click across songs.
-- **Audio v2 · Bass kick (experimental)** adapts CH Scripting's Audio Analysis v1 for a repeated bass kick. It combines three frequency bands, checks matches against the local background and recovers obscured pairs only when their timing holds across four window sizes. It can mistake musical drums for cues. Verify representative sections before relying on it. Both engines use FFmpeg and run locally without visual analysis.
+- **Audio v2 · Bass kick (experimental)** adapts CH Scripting's Audio Analysis v1 for a repeated bass kick. It combines three frequency bands, checks matches against the local background and recovers obscured pairs only when their timing holds across four window sizes. It can mistake musical drums for cues. Verify representative sections before relying on it.
+- **Audio v3 · Unified waveform (experimental)** searches 16 overlapping frequency ranges for recurring sounds, including short clicks, kicks and chirps. It learns a waveform from aligned examples across the scene, then scans from the beginning with a filter that discounts loud background frequencies. Weak matches need corroborating evidence. Spectral hints for a dual-peak click and a 1 kHz tone can boost a recurring candidate. No stock recordings or previous scripts are needed. The analysis sidecar records ranked frequency ranges, match counts by section and any spectral hint. The scores are relative rankings within one scene.
+
+All three engines use FFmpeg and run locally without visual analysis. V3 follows one primary sound throughout a scene. A changing cue or a repeated music sample can lead to misses or extra hits. Try V1 or V2 for comparison. After updating, refresh the scene page and choose V3 in the Analyzer dropdown. Existing preferences and earlier sidecars remain separate.
 
 Keep the scene page open to see the result. Stash runs the task in its queue even if you navigate away. The latest result per scene is saved under yuri-ch-analyzer-results in the Stash configuration folder. A completed job can report a no-click result in the scene UI. After saving, the plugin adds **Scripted by Yuri** to the scene, creating the tag if needed. Existing tags are preserved. If tagging fails, the plugin shows a warning and still queues the folder rescan. A follow-up checks the scan completed successfully and requests only interactive heatmaps and speeds for the selected scene. Refresh the scene after the Generate job finishes.
 

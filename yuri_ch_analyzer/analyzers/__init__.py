@@ -26,10 +26,17 @@ def kicks(path):
     return analyze_source(path)
 
 
+def unified(path):
+    from .audio_v3 import analyze_source
+
+    return analyze_source(path)
+
+
 # The revision identifies detection behavior, independent of plugin releases.
 ENGINES = {
     "audio_v1": ("Audio v1 · Recurring click", 1, clicks),
     "audio_v2": ("Audio v2 · Bass kick (experimental)", 1, kicks),
+    "audio_v3": ("Audio v3 · Unified waveform (experimental)", 1, unified),
 }
 
 

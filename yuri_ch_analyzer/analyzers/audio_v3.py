@@ -1,168 +1,294 @@
-"""Experimental audio-only selection. Both searches must pass the same repeatability test."""
+"""Unified repeated-sound discovery and waveform matching on the source clock."""
 
 import subprocess
 import tempfile
 
 import numpy as np
-from beatbar import audio_scene
-from scipy import signal
+from scipy import fft, ndimage, signal
 
-from . import audio_v2
+RATE = 32000
+MS = 32
+# Overlapping bands cover low attacks, pitched sounds and short noise bursts.
+BANDS = [
+    (45, 850),
+    (100, 1600),
+    (350, 1000),
+    (650, 1400),
+    (950, 1700),
+    (1300, 2150),
+    (1700, 3000),
+    (2500, 3900),
+    (3300, 4700),
+    (4250, 5650),
+    (4800, 5500),
+    (5100, 6500),
+    (5900, 7600),
+    (6800, 8400),
+    (8000, 11000),
+    (10000, 14500),
+]
 
 
-def _snippets(y, times):
-    # At most 32 examples per quarter so faster music gets no extra votes.
-    groups = []
-    for part in range(4):
-        ids = np.flatnonzero((times * 128 // len(y)) == part)
-        groups.append(ids[np.linspace(0, len(ids) - 1, min(32, len(ids)), dtype=int)])
-    ids = np.concatenate(groups)
-    centers = times[ids] * 32
-    group = centers * 4 // len(y)
-    ix = centers[:, None] + np.arange(-1024, 4096)
-    return y[ix], group
+def filtered(x, band):
+    sos = signal.butter(3, band, fs=RATE, btype="bandpass", output="sos")
+    return signal.sosfilt(sos, x).astype("f")
 
 
-def _match(x, template, center):
-    # 48 ms reference, +/- 6 ms alignment. Symmetric normalization penalizes
-    # unequal energy as well as changes in phase or waveform shape.
-    size = len(template)
-    region = x[:, center - 192 : center + size + 192]
-    dots = signal.fftconvolve(region, template[None, ::-1], mode="valid", axes=1)
-    energy = np.cumsum(np.pad(region**2, ((0, 0), (1, 0))), axis=1)
-    scores = (
-        2 * dots / (energy[:, size:] - energy[:, :-size] + template @ template + 1e-10)
+def collect(y):
+    """Keep a bounded, time-stratified set of likely onsets from every band."""
+    n = min(12, len(y) // (12000 * MS))
+    pool = [[] for _ in BANDS]
+    for part in range(n):
+        start = len(y) * part // n
+        end = len(y) * (part + 1) // n
+        slots = max(1, round((end - start) / RATE / 12))
+        for left, right in zip(
+            np.linspace(start, end, slots + 1, dtype=int)[:-1],
+            np.linspace(start, end, slots + 1, dtype=int)[1:],
+        ):
+            clip = y[left:right]
+            frames = np.lib.stride_tricks.sliding_window_view(clip, 640)[::128]
+            spec = (
+                abs(fft.rfft(frames * signal.windows.hann(640).astype("f"))) ** 2
+                / 640**2
+            )
+            sums = np.cumsum(spec, axis=1)
+            for j, (lo, hi) in enumerate(BANDS):
+                power = sums[:, hi // 50] - sums[:, max(0, lo // 50 - 1)]
+                # Transient strength relative to the local floor and absolute level.
+                prior = ndimage.uniform_filter1d(power, 7, origin=3)
+                gain = (power[4:] - prior[:-4]) / np.sqrt(prior[:-4] + 0.00002)
+                ix = signal.find_peaks(gain, height=0.0008, distance=25)[0]
+                ix = ix[np.argsort(-gain[ix])[: max(4, round(60 / slots))]]
+                pool[j].extend(
+                    (float(gain[k]), int(left + (k + 4) * 128 + 320), part) for k in ix
+                )
+    return pool, n
+
+
+def aligner(x, size):
+    n = fft.next_fast_len(x.shape[1])
+    spectrum = fft.rfft(x, n)
+    e = np.cumsum(np.pad(x * x, ((0, 0), (1, 0))), axis=1)
+    energy = e[:, size:] - e[:, :-size]
+
+    def match(w):
+        corr = fft.irfft(spectrum * fft.rfft(w, n).conj(), n)[:, : energy.shape[1]]
+        scores = 2 * corr / (energy + w @ w + 1e-9)
+        lag = scores.argmax(1)
+        return scores[np.arange(len(x)), lag], lag
+
+    return match
+
+
+def proposal(y, events, n, band):
+    valid = [e for e in events if 52 * MS < e[1] < len(y) - 110 * MS]
+    if len(valid) < 15:
+        return None
+    # Sample each section equally, even when one contains many more transients.
+    valid = sorted(valid, key=lambda e: (e[2], -e[0]))
+    centers = np.array([e[1] for e in valid])
+    part = np.array([e[2] for e in valid])
+    ix = np.concatenate(
+        [np.flatnonzero(part == j)[: max(16, 288 // n)] for j in range(n)]
     )
-    lag = scores.argmax(axis=1)
-    return scores.max(axis=1), region[
-        np.arange(len(x))[:, None], lag[:, None] + np.arange(size)
+    centers, part = centers[ix], part[ix]
+    x = filtered(y[centers[:, None] + np.arange(-40 * MS, 84 * MS)], band)
+    region = x[:, 8 * MS : 80 * MS]
+    seeds = np.concatenate(
+        [np.flatnonzero(part == j)[: max(2, 24 // n)] for j in range(n)]
+    )
+
+    def rank(scores):
+        count = np.bincount(
+            part, weights=np.clip((scores - 0.65) / 0.25, 0, 1), minlength=n
+        )
+        return float(np.mean(np.sqrt(count)))
+
+    align = aligner(region, 48 * MS)
+    best = 0
+    for seed in seeds:
+        scores, lag = align(x[seed, 20 * MS : 68 * MS])
+        strength = rank(scores)
+        if strength > best:
+            best = strength
+            chosen = (scores, lag)
+    if best < 0.55:
+        return None
+    scores, lag = chosen
+    for _ in range(2):
+        mask = scores > 0.73
+        if mask.sum() < 8:
+            return None
+        aligned = centers[mask] + lag[mask] - 12 * MS
+        template = np.median(y[aligned[:, None] + np.arange(-40 * MS, 84 * MS)], axis=0)
+        w = filtered(template, band)[20 * MS : 68 * MS]
+        scores, lag = align(w)
+    counts = np.bincount(part[scores > 0.74], minlength=n)
+    votes = int((counts >= 3).sum())
+    if votes < max(3, (n + 1) // 2):
+        return None
+    # Prefer a reproducible attack over a steady resonant tail.
+    envelope = np.mean(filtered(template, band).reshape(-1, 4 * MS) ** 2, axis=1)
+    clarity = 1 - min(
+        1.0, float(np.max(envelope[:7]) / (np.max(envelope[7:14]) + 1e-12))
+    )
+    strength = rank(scores) * np.sqrt(votes / n) * (0.25 + 0.75 * clarity**4)
+    if signature(template, band):
+        strength *= 1.15
+    return strength, band, template, counts.tolist()
+
+
+def signature(template, band):
+    """Small tie-break for measured spectral landmarks. No reference audio required."""
+    x = template[22 * MS : 58 * MS]
+    mag = abs(fft.rfft(x * signal.windows.hann(len(x)), 3200))
+    if band[0] <= 5100 <= band[1]:
+        peak = 475 + int(mag[475:540].argmax())
+        harmonic = 245 + int(mag[245:290].argmax())
+        floor = float(np.median(mag[200:600])) + 1e-9
+        if (
+            abs(peak - 511) <= 4
+            and abs(harmonic - 271) <= 5
+            and mag[peak] > 6 * floor
+            and mag[harmonic] > 2 * floor
+        ):
+            return "dual peak click"
+    if band[0] <= 1000 <= band[1]:
+        peak = 60 + int(mag[60:140].argmax())
+        if abs(peak - 100) <= 2 and mag[peak] > 10 * (np.median(mag[60:140]) + 1e-9):
+            return "1 kHz tone"
+    return None
+
+
+def corroborated(clip, ref, band):
+    """Require masked attacks to project onto both halves of the learned spectrum."""
+    if len(clip) != len(ref):
+        return False
+    taper = signal.windows.tukey(len(ref), 0.25)
+    wave = fft.rfft(ref * taper)
+    obs = fft.rfft(clip * taper)
+    freq = fft.rfftfreq(len(ref), 1 / RATE)
+    keep = (freq >= max(45, band[0] - 350)) & (freq <= band[1] + 650)
+    # Weight by frequency-local power so a dominant bass note cannot vote twice.
+    power = abs(wave) ** 2
+    weight = keep / (ndimage.uniform_filter1d(power, 7) + 0.01 * power.max() + 1e-9)
+    mass = weight * power
+    split = mass.cumsum().searchsorted(mass.sum() / 2) + 1
+    projection = weight * (obs * wave.conj()).real
+    return all(
+        0.42 < projection[s].sum() / (mass[s].sum() + 1e-9) < 1.8
+        for s in (slice(None, split), slice(split, None))
+    )
+
+
+def weighted_track(x, template, band):
+    # Generalized matched filter, downweight loud local frequencies.
+    n = 16384
+    hop = n // 2
+    edge = n // 8
+    wave = template[28 * MS : 108 * MS] * signal.windows.tukey(80 * MS, 0.18).astype(
+        "f"
+    )
+    freq = fft.rfftfreq(n, 1 / RATE)
+    ref = fft.rfft(wave, n) * (
+        (freq >= max(45, band[0] - 350)) & (freq <= band[1] + 650)
+    )
+    frames = np.lib.stride_tricks.sliding_window_view(np.pad(x, (edge, n)), n)[::hop]
+    spec = fft.rfft(frames * signal.windows.tukey(n, 0.22).astype("f"))
+    weight = 1 / (
+        ndimage.uniform_filter1d(abs(spec) ** 2, 5, axis=-1) + abs(ref) ** 2 * 0.3 + 64
+    )
+    corr = fft.irfft(spec * weight * ref.conj())[:, edge : edge + hop]
+    gain = 2 * (weight * abs(ref) ** 2).sum(-1) / n
+    strength = corr / np.sqrt(gain[:, None] + 1e-12) * np.sqrt(n)
+    return (corr / (gain[:, None] + 1e-12)).ravel()[: len(x)], strength.ravel()[
+        : len(x)
     ]
 
 
-def score(y, hits, band):
-    times = np.array(hits, dtype=np.int64)
-    times = times[(times >= 32) & (times * 32 + 4096 < len(y))]
-    result = {"score": 0.0, "votes": 0, "support": [0] * 4, "matches": [0] * 4}
-    if len(times) < 12:
-        return result
-    parts, group = _snippets(y, times)
-    sos = signal.butter(4, band, fs=32000, btype="bandpass", output="sos")
-    x = signal.sosfilt(sos, parts, axis=1).astype("f")
-    # Train on alternating quarters. No event can vote for its own template.
-    for fold in (0, 1):
-        train = x[group % 2 != fold]
-        if len(train) < 6:
-            continue
-        seeds = np.linspace(0, len(train) - 1, min(10, len(train)), dtype=int)
+def onset(template, band):
+    x = filtered(template, band)
+    e = np.sum(x.reshape(-1, MS) ** 2, axis=1)
+    sm = ndimage.uniform_filter1d(e, 6)
+    return int(np.argmax((sm[6:] - sm[:-6])[20:47])) + 23
 
-        def fit(seed, train=train):
-            quality, aligned = _match(train, train[seed, 640:2176], 640)
-            mask = quality >= 0.65
-            return mask.sum(), np.median(aligned[mask], axis=0) if mask.any() else None
 
-        count, ref = max(map(fit, seeds), key=lambda a: a[0])
-        if count < 4:
-            continue
-        for q in (fold, fold + 2):
-            test = x[group == q]
-            if len(test) < 5:
+def scan(y, band, template):
+    w = filtered(template, band)[20 * MS : 68 * MS]
+    results = []
+    offset = onset(template, band)
+    for start in range(0, len(y), 30 * RATE):
+        left = max(0, start - RATE)
+        end = min(start + 30 * RATE, len(y))
+        raw = y[left : end + RATE]
+        x = filtered(raw, band)
+        dots = signal.oaconvolve(x, w[::-1], mode="valid")
+        e = np.cumsum(np.r_[0.0, x * x], dtype=np.float64)
+        energy = e[len(w) :] - e[: -len(w)]
+        corr = 2 * dots / (energy + w @ w + 1e-9)
+        scale, strength = weighted_track(raw, template, band)
+        # Both measures refer to the same waveform at the same sample.
+        idx = signal.find_peaks(strength, height=4.6, distance=45 * MS)[0]
+        idx = idx[(idx >= 8 * MS) & (idx < len(corr) + 8 * MS)]
+        for i in idx:
+            c = float(corr[i - 8 * MS])
+            level = scale[i]
+            score = strength[i]
+            if level > 2.3:
                 continue
-            scores, _ = _match(test, ref, 640)
-            # Compare with the same recording 54 ms later to discount sustained tones.
-            control, _ = _match(test, ref, 2368)
-            strong = scores >= 0.72
-            n = int(strong.sum())
-            result["matches"][q] = n
-            if n >= 5:
-                result["support"][q] = round(
-                    float(
-                        np.median(scores[strong])
-                        * np.sqrt(strong.mean())
-                        * (1 - (control >= 0.72).mean())
-                    ),
-                    4,
-                )
-    result["votes"] = sum(s >= 0.35 for s in result["support"])
-    result["score"] = round(sum(result["support"]) / 4, 4)
-    return result
+            clear = c >= 0.74 and level > 0.3
+            supported = level >= 0.40 and (
+                (c >= 0.44 and score >= 5) or (c >= 0.26 and score >= 5.6)
+            )
+            masked = level >= 0.48 and score >= 5.9 and c > 0.05
+            if not (clear or supported or masked):
+                if level < 0.34 or score < 4.8 or c < 0.15:
+                    continue
+                if not corroborated(
+                    raw[i : i + 80 * MS], template[28 * MS : 108 * MS], band
+                ):
+                    continue
+            at = int(left + i + (offset - 28) * MS)
+            if start <= at < end:
+                results.append((round(at / MS), c))
+    return results
 
 
-def select(y, spectral, kick):
-    times = [round(h["time_s"] * 1000) for h in spectral["candidates"]]
-    candidates = {"spectral": times, "kick": kick["hits_ms"]}
-    hz = spectral["band_hz"]
-    bands = [(60, 1200), (200, 3100), (3100, 8000)]
-    if hz:
-        bands.append((max(60, hz - 400), hz + 400))
-    diagnostics = {}
-    for name, hits in candidates.items():
-        tests = [dict(score(y, hits, b), band_hz=list(b)) for b in bands]
-        best = max(tests, key=lambda r: (r["votes"], r["score"]))
-        diagnostics[name] = dict(best, hits=len(hits))
-    winner = max(
-        diagnostics, key=lambda k: (diagnostics[k]["votes"], diagnostics[k]["score"])
+def analyze(y):
+    if y.ndim != 1 or y.dtype != np.float32 or len(y) < 48 * RATE:
+        raise ValueError("Expected at least 48 seconds of 32 kHz mono float32")
+    pool, n = collect(y)
+    proposals = []
+    for events, band in zip(pool, BANDS):
+        candidate = proposal(y, events, n, band)
+        if candidate:
+            proposals.append(candidate)
+    # A sharp edge can also recur in bands with negligible signal leakage.
+    # Break ties by the energy carried by the learned waveform in that band.
+    proposals.sort(
+        key=lambda p: (-round(p[0], 6), -np.linalg.norm(filtered(p[2], p[1])))
     )
-    if diagnostics[winner]["votes"] < 3:
-        winner = "none"
-    diagnostics["selected"] = winner
-    diagnostics["agreement_35ms"] = agreement(times, kick["hits_ms"])
-    diagnostics["rejected_subdivisions"] = len(
-        spectral.get("rejected_subdivisions", [])
-    )
-    diagnostics["recovered_pairs_hits"] = kick.get("diagnostics", {}).get(
-        "recovered", 0
-    )
+    diagnostics = {
+        "bands": [[list(b), round(float(s), 3), c] for s, b, _, c in proposals]
+    }
+    hits = []
+    if proposals:
+        _, band, template, _ = proposals[0]
+        diagnostics["signature"] = signature(template, band)
+        hits = scan(y, band, template)
+        # A valid discovery requires eight recurring events. Require the final
+        # scan to confirm at least that many before publishing a script.
+        if len(hits) < 8:
+            hits = []
     return {
-        "duration_s": len(y) / 32000,
-        "hits_ms": candidates.get(winner, []),
+        "hits_ms": [t for t, _ in hits],
+        "duration_s": len(y) / RATE,
         "diagnostics": diagnostics,
     }
 
 
-def agreement(first, second):
-    """One-to-one overlap for diagnostics only, without fitting a time offset."""
-    index = matches = 0
-    for t in first:
-        while index < len(second) and second[index] < t - 35:
-            index += 1
-        if index < len(second) and second[index] <= t + 35:
-            matches += 1
-            index += 1
-    return matches
-
-
-def spectral_pass(y):
-    # Resample from one shared clock. Overlap protects the FIR filter edges.
-    with tempfile.TemporaryFile() as raw:
-        step = 30 * 32000
-        for start in range(0, len(y), step):
-            left = max(start - 128, 0)
-            clip = signal.resample_poly(y[left : start + step + 128], 3, 4)
-            trim = (start - left) * 3 // 4
-            clip[trim : trim + step * 3 // 4].tofile(raw)
-        raw.flush()
-        return audio_scene.analyze(np.memmap(raw, dtype="f", mode="r"))
-
-
-def analyze(y):
-    """Evaluate both proposals on the same mono float32 32 kHz signal."""
-    if y.ndim != 1 or y.dtype != np.float32 or len(y) < 48 * 32000:
-        raise ValueError("Expected at least 48 seconds of 32 kHz mono float32")
-    spectral = spectral_pass(y)
-    try:
-        kick = audio_v2.analyze(y)
-    except ValueError as exc:
-        if str(exc) != "Unresolved onset timing":
-            raise
-        kick = {"hits_ms": [], "rejected": str(exc)}
-    result = select(y, spectral, kick)
-    if "rejected" in kick:
-        result["diagnostics"]["kick"]["rejected"] = kick["rejected"]
-    return result
-
-
 def analyze_source(source):
-    """Experimental entry point, deliberately outside the published engine registry."""
     with tempfile.TemporaryFile() as pcm:
         result = subprocess.run(
             [
