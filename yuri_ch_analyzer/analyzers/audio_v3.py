@@ -214,9 +214,95 @@ def onset(template, band):
     return int(np.argmax((sm[6:] - sm[:-6])[20:47])) + 23
 
 
-def scan(y, band, template):
+def recovery_evidence(segment, template, band, width):
+    """Remeasure a centered candidate against the local noise spectrum."""
+    n = len(segment)
+    wave = template[28 * MS : (28 + width) * MS] * signal.windows.tukey(
+        width * MS, 0.18
+    )
+    freq = fft.rfftfreq(n, 1 / RATE)
+    ref = fft.rfft(wave, n)
+    obs = fft.rfft(segment * signal.windows.tukey(n, 0.22))
+    keep = (freq >= max(45, band[0] - 350)) & (freq <= band[1] + 650)
+    power = abs(ref) ** 2
+    noise = ndimage.uniform_filter1d(abs(obs) ** 2, 5)
+    weight = keep / (noise + power * 0.3 + 64)
+    mass = weight * power
+    gain = 2 * mass.sum() / n
+    if gain < 1e-12:
+        return None
+    prod = obs * ref.conj() * weight
+    corr = fft.irfft(prod)
+    center = n // 3
+    span = 20 * MS
+    peak = corr[center - span : center + span].argmax() - span + center
+    if abs(peak - center) > MS // 4:
+        return None
+    amp = corr[peak] / gain
+    strength = amp * np.sqrt(gain * n)
+    split = mass.cumsum().searchsorted(mass.sum() / 2) + 1
+    vals = (prod * np.exp(2j * np.pi * freq * peak / RATE)).real
+    supported = all(
+        vals[s].sum() > 0.30 * mass[s].sum()
+        for s in (slice(None, split), slice(split, None))
+    )
+    return amp, strength, supported
+
+
+def recover(y, band, template, accepted, weak, offset):
+    """Only original detections can support a weak peak. Never synthesize a beat."""
+    if len(accepted) < 8 or not weak:
+        return []
+    times = np.array([t for t, _, _ in accepted])
+    strong = np.array([c > 0.55 and score > 7 for _, c, score in accepted])
+    recovered = []
+    # Test the same lag under five noise estimates / template lengths.
+    # Only sustained cues have useful signal beyond the short 48 ms window.
+    separation = len(template) / MS
+    windows = ((8192, 80), (12288, 80), (24576, 80), (16384, 48), (16384, 96))
+    for sample, c in weak:
+        t = sample / MS
+        i = times.searchsorted(t)
+        if i < 3 or i + 3 > len(times) or not strong[i - 3 : i + 3].any():
+            continue
+        if not (
+            separation < t - times[i - 1] <= 1200 and separation < times[i] - t <= 1200
+        ):
+            continue
+        center = sample - (offset - 28) * MS
+        checks = []
+        for n, width in windows:
+            left = center - n // 3
+            if left < 0 or left + n > len(y):
+                break
+            result = recovery_evidence(y[left : left + n], template, band, width)
+            if result is None:
+                break
+            checks.append(result)
+        if len(checks) != len(windows):
+            continue
+        level, strength, _ = np.median(checks, axis=0)
+        votes = sum(row[2] for row in checks)
+        if strength >= 4.5 and (
+            (level >= 0.36 and votes >= 3) or (level >= 0.40 and votes >= 2)
+        ):
+            recovered.append((round(t), c))
+    # Ambiguous groups of nearby weak peaks stay unconfirmed.
+    return [
+        hit
+        for i, hit in enumerate(recovered)
+        if (i == 0 or hit[0] - recovered[i - 1][0] > separation)
+        and (i + 1 == len(recovered) or recovered[i + 1][0] - hit[0] > separation)
+    ]
+
+
+def scan(y, band, template, diagnostics=None):
     w = filtered(template, band)[20 * MS : 68 * MS]
     results = []
+    weak = []
+    # Changing the template length supplies no new evidence for a short click.
+    tail = filtered(template, band)[28 * MS :] ** 2
+    sustained = tail[48 * MS :].sum() > 0.10 * tail.sum()
     offset = onset(template, band)
     for start in range(0, len(y), 30 * RATE):
         left = max(0, start - RATE)
@@ -229,6 +315,17 @@ def scan(y, band, template):
         corr = 2 * dots / (energy + w @ w + 1e-9)
         scale, strength = weighted_track(raw, template, band)
         # Both measures refer to the same waveform at the same sample.
+        # Keep secondary maxima separate so they cannot displace primary hits.
+        if sustained:
+            secondary = signal.find_peaks(strength, height=3.2, distance=10 * MS)[0]
+            secondary = secondary[
+                (secondary >= 8 * MS) & (secondary < len(corr) + 8 * MS)
+            ]
+            for i in secondary:
+                at = int(left + i + (offset - 28) * MS)
+                c = float(corr[i - 8 * MS])
+                if start <= at < end and c >= 0.20 and scale[i] > 0.20:
+                    weak.append((at, c))
         idx = signal.find_peaks(strength, height=4.6, distance=45 * MS)[0]
         idx = idx[(idx >= 8 * MS) & (idx < len(corr) + 8 * MS)]
         for i in idx:
@@ -251,8 +348,11 @@ def scan(y, band, template):
                     continue
             at = int(left + i + (offset - 28) * MS)
             if start <= at < end:
-                results.append((round(at / MS), c))
-    return results
+                results.append((round(at / MS), c, score))
+    recovered = recover(y, band, template, results, weak, offset)
+    if diagnostics is not None:
+        diagnostics["recovered_ms"] = [t for t, _ in recovered]
+    return sorted([(t, c) for t, c, _ in results] + recovered)
 
 
 def analyze(y):
@@ -276,7 +376,7 @@ def analyze(y):
     if proposals:
         _, band, template, _ = proposals[0]
         diagnostics["signature"] = signature(template, band)
-        hits = scan(y, band, template)
+        hits = scan(y, band, template, diagnostics)
         # A valid discovery requires eight recurring events. Require the final
         # scan to confirm at least that many before publishing a script.
         if len(hits) < 8:

@@ -36,7 +36,7 @@ def unified(path):
 ENGINES = {
     "audio_v1": ("Audio v1 · Recurring click", 1, clicks),
     "audio_v2": ("Audio v2 · Bass kick (experimental)", 1, kicks),
-    "audio_v3": ("Audio v3 · Unified waveform (experimental)", 1, unified),
+    "audio_v3": ("Audio v3 · Unified waveform (experimental)", 2, unified),
 }
 
 

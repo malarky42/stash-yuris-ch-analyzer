@@ -13,7 +13,7 @@ Generate a funscript from a recurring cue in a scene’s audio. The plugin compa
 
 **Upgrading from 1.2.0 or earlier** — Stash treats `yuri_ch_analyzer` as a separate plugin. Back up any modified presets, install the new ID, then disable the old `ch_audio` entry before generating scripts. Refresh the browser. Existing media and scripts require no migration. The new plugin reuses a compatible `ch-audio-deps` folder when present.
 
-For a manual install, extract [the plugin ZIP](packages/yuri_ch_analyzer-1.5.0.zip) **inside a folder named yuri_ch_analyzer** under your Stash plugins directory. The descriptor belongs at `yuri_ch_analyzer/yuri_ch_analyzer.yml`. For Docker, use a persistent plugins mount.
+For a manual install, extract [the plugin ZIP](packages/yuri_ch_analyzer-1.5.1.zip) **inside a folder named yuri_ch_analyzer** under your Stash plugins directory. The descriptor belongs at `yuri_ch_analyzer/yuri_ch_analyzer.yml`. For Docker, use a persistent plugins mount.
 
 ## Requirements
 
@@ -46,6 +46,8 @@ Open the three-dot **Operations** menu in the scene’s left pane and select **A
 - **Audio v1 · Recurring click** uses the original detector. Try this first for a consistent click across songs.
 - **Audio v2 · Bass kick (experimental)** adapts CH Scripting's Audio Analysis v1 for a repeated bass kick. It combines three frequency bands, checks matches against the local background and recovers obscured pairs only when their timing holds across four window sizes. It can mistake musical drums for cues. Verify representative sections before relying on it.
 - **Audio v3 · Unified waveform (experimental)** searches 16 overlapping frequency ranges for recurring sounds, including short clicks, kicks and chirps. It learns a waveform from aligned examples across the scene, then scans from the beginning with a filter that discounts loud background frequencies. Weak matches need corroborating evidence. Spectral hints for a dual-peak click and a 1 kHz tone can boost a recurring candidate. No stock recordings or previous scripts are needed. The analysis sidecar records ranked frequency ranges, match counts by section and any spectral hint. The scores are relative rankings within one scene.
+
+V3 revision 2 also rechecks weak peaks for sustained sounds. It requires a nearby strong detection, enough space on each side and consistent timing across five measurements. This step never estimates a missing time from tempo. The sidecar lists additional hits in `diagnostics.recovered_ms` and earlier V3 caches are refreshed on the next generation.
 
 All three engines use FFmpeg and run locally without visual analysis. V3 follows one primary sound throughout a scene. A changing cue or a repeated music sample can lead to misses or extra hits. Try V1 or V2 for comparison. After updating, refresh the scene page and choose V3 in the Analyzer dropdown. Existing preferences and earlier sidecars remain separate.
 
