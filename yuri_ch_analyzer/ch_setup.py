@@ -15,7 +15,10 @@ WHEELS = ("numpy>=2,<3", "scipy>=1.16,<2")
 
 def library(conn):
     tag = f"{sys.implementation.cache_tag}-{sys.platform}-{platform.machine()}"
-    return Path(conn["Dir"]) / "ch-audio-deps" / tag
+    base = Path(conn["Dir"])
+    current = base / "yuri-ch-analyzer-deps" / tag
+    legacy = base / "ch-audio-deps" / tag
+    return legacy if not current.exists() and legacy.is_dir() else current
 
 
 def activate(conn):
@@ -119,7 +122,7 @@ def plan(conn):
     wheels = needs_libs and "py3-numpy" not in packages
     summary = [" ".join(command) for command in commands]
     if wheels:
-        summary.append("Install NumPy and SciPy wheels in the private CH Audio folder.")
+        summary.append("Install NumPy and SciPy wheels in the private analyzer folder.")
     return (
         {
             "facts": facts,

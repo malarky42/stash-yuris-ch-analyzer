@@ -1,0 +1,28 @@
+{
+  "order": 50,
+  "speed_mm_s": 800,
+  "generation": {
+    "strategy": "Alternate",
+    "low": 0,
+    "high": 100,
+    "placement": "Center",
+    "first": "Down",
+    "confirm": 3,
+    "return_pct": 50,
+    "pause_ms": 1500,
+    "rest": 50,
+    "lead_ms": 250,
+    "recovery_ms": 250,
+    "section_variation_pct": 0,
+    "section_mode": "Pauses",
+    "cycle_hit": "Inherit",
+    "rapid_below_ms": 0,
+    "rapid_run_ms": 0,
+    "pattern_emphasis": false,
+    "candidate2_smoothing": false,
+    "slow_breaks": false,
+    "short_break_warmup": false,
+    "short_break_lead": false,
+    "simplify": false
+  }
+}

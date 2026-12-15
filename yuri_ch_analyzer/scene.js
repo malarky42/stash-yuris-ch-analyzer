@@ -1,7 +1,7 @@
 (() => {
   "use strict";
-  const operation = 'mutation($args: Map) { runPluginOperation(plugin_id: "ch_audio", args: $args) }';
-  const task = 'mutation($args: Map) { runPluginTask(plugin_id: "ch_audio", task_name: "Generate audio funscript", args_map: $args) }';
+  const operation = 'mutation($args: Map) { runPluginOperation(plugin_id: "yuri_ch_analyzer", args: $args) }';
+  const task = 'mutation($args: Map) { runPluginTask(plugin_id: "yuri_ch_analyzer", task_name: "Generate audio funscript", args_map: $args) }';
   const job = "query($id: ID!) { findJob(input: {id: $id}) { status error } }";
   let current;
 
@@ -29,7 +29,7 @@
     const submit = document.createElement("button");
     submit.type = "submit";
     submit.className = "btn btn-primary btn-sm ml-2";
-    submit.textContent = "Generate · 800 mm/s";
+    submit.textContent = "Generate";
     submit.disabled = true;
     const note = document.createElement("div");
     note.textContent = "An existing script will become .old.funscript. Older backups are numbered.";
@@ -66,14 +66,21 @@
     let loading = false;
     async function open() {
       if (!root.open) root.showModal();
-      if (loading || select.options.length) return;
+      if (loading || select.disabled) return;
+      const previous = select.value;
+      submit.disabled = true;
+      select.replaceChildren();
       loading = true;
       show("Loading profiles…");
       try {
-        const {profiles} = await invoke({operation: "profiles"});
+        const {profiles, speeds, warnings} = await invoke({operation: "profiles"});
         for (const name of profiles) select.add(new Option(name, name));
+        if (!profiles.length) throw Error(["No valid profiles found.", ...warnings].join(" "));
+        if (profiles.includes(previous)) select.value = previous;
+        select.onchange = () => { submit.textContent = "Generate · " + speeds[select.value] + " mm/s"; };
+        select.onchange();
         submit.disabled = false;
-        show("");
+        show(warnings.join(" "), warnings.length > 0);
         select.focus();
       } catch (e) { show(e.message, true); }
       finally { loading = false; }
@@ -121,7 +128,7 @@
 
   function refresh() {
     const match = location.pathname.match(/^(.*)\/scenes\/([1-9][0-9]{0,17})\/?$/);
-    const prior = document.getElementById("ch-audio-action");
+    const prior = document.getElementById("yuri-ch-analyzer-action");
     if (prior && prior.dataset.scene !== match?.[2]) prior.remove();
     if (current && current.scene !== match?.[2]) {
       current.close();
@@ -129,9 +136,9 @@
     }
     if (!match) return;
     const menu = document.querySelector('.dropdown-menu.show[aria-labelledby="operation-menu"]');
-    if (!menu || menu.querySelector("#ch-audio-action")) return;
+    if (!menu || menu.querySelector("#yuri-ch-analyzer-action")) return;
     const item = document.createElement("button");
-    item.id = "ch-audio-action";
+    item.id = "yuri-ch-analyzer-action";
     item.dataset.scene = match[2];
     item.type = "button";
     item.className = "bg-secondary text-white dropdown-item";

@@ -7,7 +7,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
-    "ch_task", ROOT / "ch_audio/task.py"
+    "ch_task", ROOT / "yuri_ch_analyzer/task.py"
 )
 task = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(task)
@@ -47,7 +47,7 @@ def test_click_absence_never_publishes(monkeypatch, tmp_path):
         audio_scene, "analyze_source", lambda _: {"duration_s": 90, "candidates": []}
     )
     with pytest.raises(task.Problem, match="No recurring audio click"):
-        task.generate({}, "12", task.PROFILES[0])
+        task.generate({}, "12", next(iter(task.read_profiles()[0])))
     assert target.read_bytes() == b"keep"
     assert not video.with_suffix(".old.funscript").exists()
 
@@ -68,16 +68,16 @@ def test_failed_replace_retains_current_script(monkeypatch, tmp_path):
     assert target.read_bytes() == b"original"
 
 
-@pytest.mark.parametrize("profile", task.PROFILES)
+@pytest.mark.parametrize("profile", task.read_profiles()[0])
 def test_rendered_speed_and_hits(profile, monkeypatch):
     monkeypatch.syspath_prepend(str(task.HERE))
     hits = [1 + i * 0.15 for i in range(70)]
     data = {"duration_s": 60, "candidates": [{"time_s": t} for t in hits]}
-    points = task.render(data, profile)["actions"]
-    assert task.LIMIT == 708
+    points = task.render(data, task.select_profile(profile))["actions"]
+    limit = task.select_profile(profile).limit
     assert {round(t * 1000) for t in hits} <= {a["at"] for a in points}
     for a, b in itertools.pairwise(points):
-        assert abs(a["pos"] - b["pos"]) * 1000 <= 708 * (b["at"] - a["at"])
+        assert abs(a["pos"] - b["pos"]) * 1000 <= limit * (b["at"] - a["at"])
 
 
 def setup_module_for_test(monkeypatch, tmp_path, uid=1000, tools=("ffmpeg",)):
@@ -144,7 +144,7 @@ def test_creator_and_tag(monkeypatch):
     monkeypatch.syspath_prepend(str(task.HERE))
     result = task.render(
         {"duration_s": 60, "candidates": [{"time_s": t} for t in range(1, 50)]},
-        task.PROFILES[0],
+        next(iter(task.read_profiles()[0].values())),
     )
     assert result["metadata"] == {
         "creator": "Yuri's CH Analyzer",
@@ -189,3 +189,56 @@ def test_unfinished_scan_skips_generate(monkeypatch, state):
     monkeypatch.setattr(task, "query", query)
     with pytest.raises(task.Problem, match="skipped"):
         task.queue_heatmap({}, "42", "31")
+
+
+def test_profile_files_are_the_menu(tmp_path, monkeypatch):
+    monkeypatch.setattr(task, "PROFILE_DIR", tmp_path)
+
+    def add(name, order, speed):
+        path = tmp_path / f"{name}.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "order": order,
+                    "speed_mm_s": speed,
+                    "generation": {"strategy": "Adaptive"},
+                }
+            )
+        )
+        return path
+
+    add("Zeta", 1, 600)
+    a = add("Alpha", 2, 800)
+    req = {"args": {"operation": "profiles"}, "server_connection": {}}
+    assert task.run(req) == {
+        "profiles": ["Zeta", "Alpha"],
+        "speeds": {"Zeta": 600, "Alpha": 800},
+        "warnings": [],
+    }
+    assert task.select_profile("Zeta").limit == 531
+    a.unlink()
+    add("Bad", 1, 801)
+    (tmp_path / "Broken.json").write_text("{")
+    menu = task.run(req)
+    assert menu["profiles"] == ["Zeta"]
+    assert len(menu["warnings"]) == 2
+    for name in ("../Zeta", "Alpha", "Bad"):
+        with pytest.raises(task.Problem):
+            task.select_profile(name)
+
+
+def test_bundled_profiles_valid():
+    profiles, warnings = task.read_profiles()
+    assert profiles and not warnings
+    for name, profile in profiles.items():
+        assert profile.name == name
+
+
+def test_legacy_dependencies_are_reused(tmp_path, monkeypatch):
+    setup, conn = setup_module_for_test(monkeypatch, tmp_path)
+    current = setup.library(conn)
+    legacy = tmp_path / "ch-audio-deps" / current.name
+    legacy.mkdir(parents=True)
+    assert setup.library(conn) == legacy
+    current.mkdir(parents=True)
+    assert setup.library(conn) == current

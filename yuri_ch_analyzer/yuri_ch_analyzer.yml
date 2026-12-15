@@ -1,17 +1,17 @@
-name: CH Audio Funscript
+name: Yuri's CH Analyzer
 description: Generate a scene script from a recurring audio click.
-version: "1.2.0"
+version: "1.3.0"
 exec:
   - python3
   - "{pluginDir}/task.py"
 interface: raw
 tasks:
-  - name: Install CH Audio dependencies
-    description: Use Check dependencies under Settings → Plugins → CH Audio Funscript first.
+  - name: Install Yuri CH Analyzer dependencies
+    description: Use Check dependencies under Settings → Plugins → Yuri's CH Analyzer first.
     defaultArgs:
       operation: install
   - name: Generate audio funscript
-    description: Use the Audio funscript button on a single scene to select a profile.
+    description: Use Operations > Audio funscript on a scene to select a profile.
     defaultArgs:
       operation: generate
 ui:

@@ -1,0 +1,7 @@
+{
+  "order": 40,
+  "speed_mm_s": 800,
+  "generation": {
+    "strategy": "Faithful"
+  }
+}

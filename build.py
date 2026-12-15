@@ -7,16 +7,14 @@ from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent
-SOURCE = ROOT / "ch_audio"
+SOURCE = ROOT / "yuri_ch_analyzer"
 FILES = (
-    "ch_audio.yml",
+    "yuri_ch_analyzer.yml",
     "scene.js",
     "settings.js",
     "task.py",
     "ch_setup.py",
     "renderer.py",
-    "Favorite 1.json",
-    "Favorite 1 - Simplified.json",
     "beatbar/__init__.py",
     "beatbar/audio_click.py",
     "beatbar/audio_scene.py",
@@ -24,23 +22,30 @@ FILES = (
 
 
 def build():
-    descriptor = (SOURCE / "ch_audio.yml").read_text(encoding="utf8")
-    version = re.search(r'^version: "([0-9]+\.[0-9]+\.[0-9]+)"$', descriptor, re.M)[1]
+    descriptor = (SOURCE / "yuri_ch_analyzer.yml").read_text(encoding="utf8")
+    version = re.search(r'^version: "([0-9]+\.[0-9]+\.[0-9]+)"$', descriptor, re.MULTILINE)[1]
+    profiles = sorted(
+        p.relative_to(SOURCE).as_posix()
+        for p in (SOURCE / "profiles").glob("*.json")
+        if not p.is_symlink()
+    )
+    if not profiles:
+        raise ValueError("No profile files")
     archive = io.BytesIO()
     with ZipFile(archive, "w") as z:
-        for name in FILES:
+        for name in (*FILES, *profiles):
             entry = ZipInfo(name)
             entry.create_system = 3
             entry.external_attr = 0o100644 << 16
             z.writestr(entry, (SOURCE / name).read_text(encoding="utf8").encode())
     data = archive.getvalue()
-    path = f"packages/ch_audio-{version}.zip"
+    path = f"packages/yuri_ch_analyzer-{version}.zip"
     target = ROOT / path
     target.parent.mkdir(exist_ok=True)
     target.write_bytes(data)
     digest = hashlib.sha256(data).hexdigest()
-    index = f"""- id: ch_audio
-  name: CH Audio Funscript
+    index = f"""- id: yuri_ch_analyzer
+  name: Yuri's CH Analyzer
   metadata:
     description: Generate a funscript from a recurring audio click using a selectable motion profile.
   version: {version}

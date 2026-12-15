@@ -1,13 +1,13 @@
 (() => {
-  const op = 'mutation($args: Map) { runPluginOperation(plugin_id: "ch_audio", args: $args) }';
-  const task = 'mutation($args: Map) { runPluginTask(plugin_id: "ch_audio", task_name: "Install CH Audio dependencies", args_map: $args) }';
+  const op = 'mutation($args: Map) { runPluginOperation(plugin_id: "yuri_ch_analyzer", args: $args) }';
+  const task = 'mutation($args: Map) { runPluginTask(plugin_id: "yuri_ch_analyzer", task_name: "Install Yuri CH Analyzer dependencies", args_map: $args) }';
   const query = "query($id: ID!) { findJob(input: {id: $id}) { status error } }";
 
   function mount(host, endpoint) {
     const root = document.createElement("section");
-    root.id = "ch-audio-dependencies";
+    root.id = "yuri-ch-analyzer-dependencies";
     root.className = "my-2";
-    root.setAttribute("aria-label", "CH Audio dependencies");
+    root.setAttribute("aria-label", "Yuri CH Analyzer dependencies");
     const check = document.createElement("button");
     check.type = "button";
     check.className = "btn btn-secondary btn-sm";
@@ -84,9 +84,9 @@
 
   function refresh() {
     const route = location.pathname.match(/^(.*)\/settings\/?$/);
-    if (!route || document.getElementById("ch-audio-dependencies")) return;
+    if (!route || document.getElementById("yuri-ch-analyzer-dependencies")) return;
     const heading = [...document.querySelectorAll("h3")].find(h =>
-      /^CH Audio Funscript\s*\(/.test(h.textContent.trim()));
+      /^Yuri's CH Analyzer\s*\(/.test(h.textContent.trim()));
     if (heading) mount(heading.parentElement, route[1]+"/graphql");
   }
   window.PluginApi?.Event?.addEventListener("stash:location",refresh);

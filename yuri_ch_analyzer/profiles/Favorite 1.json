@@ -1,0 +1,28 @@
+{
+  "order": 20,
+  "speed_mm_s": 800,
+  "generation": {
+    "strategy": "Adaptive",
+    "low": 0,
+    "high": 100,
+    "placement": "Sweep",
+    "first": "Down",
+    "confirm": 3,
+    "return_pct": 50,
+    "pause_ms": 1500,
+    "rest": 50,
+    "lead_ms": 250,
+    "recovery_ms": 250,
+    "section_variation_pct": 10,
+    "section_mode": "PausesAndRhythm",
+    "cycle_hit": "Inherit",
+    "rapid_below_ms": 180,
+    "rapid_run_ms": 10000,
+    "pattern_emphasis": true,
+    "candidate2_smoothing": true,
+    "slow_breaks": true,
+    "short_break_warmup": true,
+    "short_break_lead": true,
+    "simplify": false
+  }
+}

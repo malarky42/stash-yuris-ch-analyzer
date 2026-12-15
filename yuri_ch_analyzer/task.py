@@ -10,22 +10,77 @@ import tempfile
 import urllib.request
 from itertools import pairwise
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
-PROFILES = (
-    "Favorite 1 - Simplified",
-    "Favorite 1",
-    "Adaptive",
-    "Faithful",
-    "Alternate",
-    "Cycle",
-)
-LIMIT = int(800 * 100 / 112.993)
+PROFILE_DIR = HERE / "profiles"
 NO_CLICK = "No recurring audio click found. No funscript was changed."
 
 
 class Problem(Exception):
     pass
+
+
+class Profile(NamedTuple):
+    name: str
+    order: int
+    speed: int
+    generation: object
+
+    @property
+    def limit(self):
+        return int(self.speed * 100 / 112.993)
+
+
+def read_profiles():
+    import renderer
+
+    profiles = []
+    warnings = []
+    for path in sorted(PROFILE_DIR.glob("*.json")):
+        try:
+            if path.is_symlink() or not path.is_file() or not path.stem.strip():
+                raise ValueError("Expected a regular named file")
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict) or set(data) - {
+                "order",
+                "speed_mm_s",
+                "generation",
+            }:
+                raise ValueError("Unknown profile fields")
+            order = data.get("order", 1000)
+            speed = data["speed_mm_s"]
+            if (
+                type(order) is not int
+                or type(speed) is not int
+                or not 1 <= speed <= 800
+            ):
+                raise ValueError("Use an integer order and speed_mm_s from 1 to 800")
+            opts = data["generation"]
+            if (
+                not isinstance(opts, dict)
+                or "strategy" not in opts
+                or opts["strategy"] == "Classic"
+            ):
+                raise ValueError("A supported generation strategy is required")
+            if opts["strategy"] == "Faithful" and len(opts) > 1:
+                raise ValueError("Faithful uses fixed movement parameters")
+            profiles.append(
+                Profile(path.stem, order, speed, renderer.Generation(**opts))
+            )
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            warnings.append(f"Skipped {path.name}: {exc}")
+    profiles.sort(key=lambda p: (p.order, p.name.casefold()))
+    return {p.name: p for p in profiles}, warnings
+
+
+def select_profile(name):
+    profiles, _ = read_profiles()
+    if not isinstance(name, str) or name not in profiles:
+        raise Problem(
+            "Unknown or invalid scripting profile. Reopen the profile picker."
+        )
+    return profiles[name]
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -84,17 +139,10 @@ def render(data, profile):
         raise Problem(NO_CLICK)
     import renderer
 
-    if profile not in PROFILES:
-        raise Problem("Unknown scripting profile.")
-    opts = (
-        json.loads((HERE / f"{profile}.json").read_text())
-        if profile in PROFILES[:2]
-        else {"strategy": profile}
-    )
-    renderer.MAX_PPS = LIMIT
+    renderer.MAX_PPS = profile.limit
     try:
         seq, _ = renderer.plan_file(
-            [t / 1000 for t in hits], data["duration_s"], renderer.Generation(**opts)
+            [t / 1000 for t in hits], data["duration_s"], profile.generation
         )
     except (ValueError, ArithmeticError, IndexError) as e:
         raise Problem(
@@ -105,7 +153,7 @@ def render(data, profile):
         not set(hits).issubset(t for t, _ in points)
         or any(not 0 <= p <= 100 or t < 0 for t, p in points)
         or any(
-            b <= a or abs(y - x) * 1000 > LIMIT * (b - a)
+            b <= a or abs(y - x) * 1000 > profile.limit * (b - a)
             for (a, x), (b, y) in pairwise(points)
         )
     ):
@@ -148,7 +196,9 @@ def copy_exclusive(src, dest):
 def publish(target, expected, script):
     """Stage on the same volume. Keep the live file until atomic replacement."""
     backup = target.with_suffix(".old.funscript")
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".ch-audio-") as tmp:
+    with tempfile.TemporaryDirectory(
+        dir=target.parent, prefix=".yuri-ch-analyzer-"
+    ) as tmp:
         new = Path(tmp) / "new"
         with new.open("x", encoding="utf8") as out:
             json.dump(script, out, allow_nan=False, separators=(",", ":"))
@@ -188,8 +238,7 @@ def publish(target, expected, script):
 
 
 def generate(conn, scene, profile):
-    if profile not in PROFILES:
-        raise Problem("Choose a supported scripting profile.")
+    profile = select_profile(profile)
     path, duration = source(conn, scene)
     target = path.with_suffix(".funscript")
     expected = fingerprint(target)
@@ -218,7 +267,7 @@ def generate(conn, scene, profile):
     if fingerprint(path) != video or source(conn, scene)[0] != path:
         raise Problem("The scene changed during analysis. Run again.")
     backed = publish(target, expected, script)
-    msg = f"Saved {len(data['candidates'])} hits with {profile} at 800 mm/s."
+    msg = f"Saved {len(data['candidates'])} hits with {profile.name} at {profile.speed} mm/s."
     if backed:
         msg += " Previous script saved as .old.funscript."
     return msg, path.parent
@@ -235,7 +284,7 @@ def queue_refresh(conn, scene, folder, token):
         raise Problem("No rescan job returned.")
     follow = query(
         conn,
-        'mutation($args:Map){runPluginTask(plugin_id:"ch_audio",'
+        'mutation($args:Map){runPluginTask(plugin_id:"yuri_ch_analyzer",'
         'task_name:"Generate audio funscript",args_map:$args)}',
         {"args": {"scene_id": scene, "token": token, "after_scan": str(scan)}},
     )["runPluginTask"]
@@ -264,14 +313,19 @@ def run(req):
     args = req["args"]
     conn = req["server_connection"]
     if args.get("operation") == "profiles":
-        return {"profiles": PROFILES}
+        profiles, warnings = read_profiles()
+        return {
+            "profiles": list(profiles),
+            "speeds": {p.name: p.speed for p in profiles.values()},
+            "warnings": warnings,
+        }
     import ch_setup
 
     if args.get("operation") == "check":
         return ch_setup.plan(conn)[0]
     if args.get("operation") == "install" and args.get("confirmed") is not True:
         raise Problem(
-            "Confirm installation in Settings > Plugins > CH Audio Funscript."
+            "Confirm installation in Settings > Plugins > Yuri's CH Analyzer."
         )
     setup = args.get("operation") in {"install", "install_result"}
     scene = str(args.get("scene_id", ""))
@@ -282,7 +336,7 @@ def run(req):
         raise Problem("Use Audio funscript on a scene page.")
     status = (
         Path(conn["Dir"])
-        / "ch-audio-results"
+        / "yuri-ch-analyzer-results"
         / ("setup.json" if setup else f"{scene}.json")
     )
     if args.get("operation") in {"result", "install_result"}:
@@ -356,7 +410,7 @@ if __name__ == "__main__":
         print(
             json.dumps(
                 {
-                    "error": "CH Audio failed. Check the plugin installation and Stash file permissions."
+                    "error": "Yuri's CH Analyzer failed. Check the plugin installation and Stash file permissions."
                 }
             )
         )
