@@ -38,6 +38,61 @@ def test_silence_abstains():
     assert audio_v3.analyze(np.zeros(48 * 32000, dtype="f"))["hits_ms"] == []
 
 
+def test_previews_need_a_louder_continuation_and_measured_peaks():
+    run = list(range(500, 4500, 500))
+    following = [4500, 5000, 5500, 6000]
+    found = {t: (0.8, 0.6) for t in run}
+    found.update({t: (0.8, 1.0) for t in following})
+    check = audio_v3.quiet_preview
+    assert check(found, 0, following) == run
+    assert check(found, 0, following[:-1]) == []
+    assert check({t: (0.8, 1.0) for t in found}, 0, following) == []
+    assert check(found, 0, [4500, 5100, 5500, 6000]) == []
+    del found[2000]
+    assert check(found, 0, following) == []
+
+
+def test_preview_includes_the_already_detected_last_beat():
+    phrase = [500, 800, 1100, 3500, 3800, 4100, 6500, 6800, 7100]
+    following = [7100, 7800, 8300, 8800, 9300]
+    found = {t: (0.8, 0.65) for t in phrase}
+    found.update({t: (0.8, 1.0) for t in following[1:]})
+    assert audio_v3.quiet_preview(found, 0, following) == phrase
+
+
+def test_quiet_groups_require_anchor_and_repeated_pickups():
+    groups = [500, 800, 1100, 3500, 3800, 4100, 6500, 6800, 7100]
+    detect = audio_v3.repeated_groups
+    assert detect(groups, 7100) == groups[:-1]
+    assert all(type(t) is int for t in detect(groups, 7100))
+    longer = groups + [9500, 9800, 10100]
+    assert detect(longer, 10100) == longer[:-1]
+    assert detect(groups, 7300) == []
+    assert detect(groups[3:], 7100) == []
+    assert detect(sorted(groups + [3300]), 7100) == groups[:-1]
+    assert detect(sorted(groups + [3300, 6300]), 7100) == sorted(
+        groups[:-1] + [3300, 6300]
+    )
+    assert detect(sorted(groups + [1700, 2000, 2300]), 7100) == []
+    groups[4] += 30
+    assert detect(groups, 7100) == []
+
+
+def test_cycle_needs_a_displaced_peak_and_matching_audio():
+    t = np.arange(124 * 32) / 32000
+    wave = (np.sin(2 * np.pi * 110 * t) * np.hanning(len(t))).astype("f")
+    audio = np.zeros(5 * 32000, dtype="f")
+    hits = [(i, 0.9) for i in [500, 1000, 1500, 1750, 2500, 2750, 3000, 3500]]
+    peak = [(2000 * 32, 0.6)]
+    check = audio_v3.bass_recovery
+    assert check(audio, wave, 35, hits, peak) == []
+    audio[1965 * 32 : 2089 * 32] = wave
+    assert check(audio, wave, 35, hits, []) == []
+    assert check(audio, wave, 35, hits, peak) == [(2000, 0.6)]
+    hits[1] = (900, 0.9)
+    assert check(audio, wave, 35, hits, peak) == []
+
+
 def test_unrelated_noise_abstains():
     y = np.random.default_rng(719).normal(0, 0.08, 48 * 32000).astype("f")
     assert not audio_v3.analyze(y)["hits_ms"]

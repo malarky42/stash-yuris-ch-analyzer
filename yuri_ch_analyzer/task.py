@@ -155,8 +155,55 @@ def source(conn, scene):
     return path, float(video["duration"])
 
 
-def render(data, profile, speed, engine):
-    hits = data["hits_ms"]
+def preview_groups(data, engine):
+    if engine != "audio_v3":
+        return []
+    return data.get("diagnostics", {}).get("quiet_previews_ms", [])
+
+
+def motion_hits(data, engine, preview):
+    if type(preview) is not int or preview not in (0, 25, 100):
+        raise Problem("Invalid quiet preview strength.")
+    if preview:
+        return data["hits_ms"]
+    omit = {t for group in preview_groups(data, engine) for t in group}
+    return [t for t in data["hits_ms"] if t not in omit]
+
+
+def soften_previews(points, hits, groups, limit):
+    """Compress around mid-travel, keeping both adjacent normal hits fixed."""
+    index = {t: i for i, (t, _) in enumerate(points)}
+    order = {t: i for i, t in enumerate(hits)}
+    for group in groups:
+        left = index[hits[order[group[0]] - 1]]
+        right = index[hits[order[group[-1]] + 1]]
+        # Preserve the integer speed budget to reach the next full stroke.
+        budgets = [
+            (points[i + 1][0] - points[i][0]) * limit // 1000
+            for i in range(left, right)
+        ]
+        remaining = sum(budgets)
+        target = points[right][1]
+        for i, step in enumerate(budgets[:-1], left + 1):
+            remaining -= step
+            prev = points[i - 1][1]
+            t, pos = points[i]
+            small = 38 + (pos + 2) // 4
+            points[i] = (
+                t,
+                max(
+                    prev - step,
+                    target - remaining,
+                    min(small, prev + step, target + remaining),
+                ),
+            )
+
+
+DEFAULT_PREVIEW = 25
+
+
+def render(data, profile, speed, engine, preview=DEFAULT_PREVIEW):
+    hits = motion_hits(data, engine, preview)
     limit = position_limit(speed)
     if not hits:
         raise Problem(NO_CLICK)
@@ -172,6 +219,8 @@ def render(data, profile, speed, engine):
             "This profile could not preserve the hits within the speed limit. No file changed."
         ) from e
     points = [(round(t * 1000), round(p)) for t, p in seq]
+    if preview == 25:
+        soften_previews(points, hits, preview_groups(data, engine), limit)
     if (
         not set(hits).issubset(t for t, _ in points)
         or any(not 0 <= p <= 100 or t < 0 for t, p in points)
@@ -195,6 +244,7 @@ def render(data, profile, speed, engine):
                 "revision": ENGINES[engine][1],
                 "profile": profile.name,
                 "speed_mm_s": speed,
+                **({"quiet_preview_percent": preview} if engine == "audio_v3" else {}),
             },
         },
         "actions": [{"at": t, "pos": p} for t, p in points],
@@ -297,7 +347,9 @@ def tag_scene(conn, scene):
         raise Problem("Could not update scene tags.")
 
 
-def generate(conn, scene, profile, engine="audio_v1", speed=None):
+def generate(
+    conn, scene, profile, engine="audio_v1", speed=None, preview=DEFAULT_PREVIEW
+):
     profile = select_profile(profile)
     if not isinstance(engine, str) or engine not in ENGINES:
         raise Problem("Unknown analyzer. Reopen the picker.")
@@ -332,11 +384,14 @@ def generate(conn, scene, profile, engine="audio_v1", speed=None):
             raise Problem(NO_CLICK)
         if not valid(data, duration):
             raise Problem("Check audio duration and hit timing. No file changed.")
-    script = render(data, profile, speed, engine)
+    script = render(data, profile, speed, engine, preview)
     if fingerprint(path) != video or source(conn, scene)[0] != path:
         raise Problem("The scene changed during analysis. Run again.")
     backed = publish(target, expected, script)
-    msg = f"Saved {len(data['hits_ms'])} hits with {profile.name} at {speed} mm/s."
+    msg = f"Saved {len(motion_hits(data, engine, preview))} hits with {profile.name} at {speed} mm/s."
+    groups = preview_groups(data, engine)
+    if groups:
+        msg += f" Quiet preview beats: {sum(map(len, groups))} at {preview}%."
     if reused:
         msg += " Reused saved analysis."
     elif not cache.save(data):
@@ -460,6 +515,7 @@ def run(req):
                 args.get("profile"),
                 args.get("engine", "audio_v1"),
                 args.get("speed_mm_s"),
+                args.get("quiet_preview_percent", DEFAULT_PREVIEW),
             )
             saved = message
             jobs = queue_refresh(conn, scene, folder, token)

@@ -9,6 +9,36 @@ from analyzers import Sidecar, audio_v2
 from analyzers.audio_v2.selection import recover
 
 
+def test_preview_modes_share_analysis_and_keep_speed_limits():
+    hits = list(range(500, 7000, 500))
+    group = hits[2:10]
+    data = {
+        "duration_s": 10,
+        "hits_ms": hits,
+        "diagnostics": {"quiet_previews_ms": [group]},
+    }
+    assert task.valid(data, 10)
+    assert task.motion_hits(data, "audio_v3", 0) == hits[:2] + hits[10:]
+    assert task.motion_hits(data, "audio_v1", 0) == hits
+    profile = task.select_profile("Favorite 1 - Simplified")
+    for speed in task.speed_limits()[0]:
+        full = task.render(data, profile, speed, "audio_v3", 100)["actions"]
+        soft = task.render(data, profile, speed, "audio_v3", 25)["actions"]
+        assert task.render(data, profile, speed, "audio_v3")["actions"] == soft
+        assert [p["at"] for p in soft] == [p["at"] for p in full]
+        for p, q in zip(soft, full):
+            if group[0] <= p["at"] <= group[-1]:
+                assert 38 <= p["pos"] <= 63
+            if p["at"] <= hits[1] or p["at"] >= hits[10]:
+                assert p == q
+    assert data["hits_ms"] == hits
+    with pytest.raises(task.Problem):
+        task.motion_hits(data, "audio_v3", 50)
+    for invalid in [[], hits[:3], hits[-3:], [500, 2000], [1234]]:
+        data["diagnostics"]["quiet_previews_ms"] = [invalid]
+        assert not task.valid(data, 10)
+
+
 def test_sidecar_identity_and_corruption(tmp_path):
     video = tmp_path / "movie.mp4"
     video.write_bytes(b"source")

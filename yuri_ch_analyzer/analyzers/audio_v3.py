@@ -296,10 +296,129 @@ def recover(y, band, template, accepted, weak, offset):
     ]
 
 
+def repeated_groups(peaks, end):
+    """Require three separated, repeating groups ending on an accepted hit."""
+    groups = []
+    for t in peaks:
+        if not groups or t - groups[-1][-1] > 1000:
+            groups.append([])
+        groups[-1].append(t)
+    if len(groups) < 3 or any(len(g) not in (3, 4) for g in groups):
+        return []
+    tails = np.array([g[-3:] for g in groups])
+    steps = np.diff(tails, axis=1)
+    if np.ptp(steps) > 8 or steps.min() < 125 or steps.max() > 750:
+        return []
+    if abs(tails[-1, -1] - end) > 12 or np.ptp(np.diff(tails[:, 0])) > 12:
+        return []
+    # Only include a pickup if it independently recurs at the same offset.
+    pickups = [g for g in groups if len(g) == 4]
+    result = list(tails.ravel()[:-1])
+    if len(pickups) >= 2 and np.ptp([g[1] - g[0] for g in pickups]) <= 8:
+        result.extend(g[0] for g in pickups)
+    return sorted(map(int, result))
+
+
+def quiet_preview(found, start, following):
+    """Find lower-level phrases that resolve into four regular, louder hits."""
+    end = following[0]
+    peaks = [t for t in found if start + 125 < t <= end + 12]
+    grouped = repeated_groups(peaks, end)
+    if grouped:
+        # The last quiet beat already passed the primary detector.
+        following = following[1:]
+        phrase = grouped + [int(end)]
+        measured = grouped + [peaks[-1]]
+    else:
+        phrase = measured = [t for t in peaks if t < end - 125]
+    if len(phrase) < 6 or len(following) < 4:
+        return []
+    steps = np.diff(following[:4])
+    if np.ptp(steps) > 12 or not 125 <= steps[0] <= 1000:
+        return []
+    if not grouped:
+        gaps = np.diff(phrase)
+        if (
+            np.ptp(gaps) > 8
+            or abs(np.median(gaps) - np.median(steps)) > 8
+            or abs(end - phrase[-1] - np.median(steps)) > 40
+        ):
+            return []
+    elif not 125 < following[0] - end <= 1500:
+        return []
+    levels = []
+    for hit in following[:4]:
+        near = [k for k in found if abs(k - hit) <= 40]
+        if len(near) != 1:
+            return []
+        levels.append(found[near[0]][1])
+    if np.median([found[t][1] for t in measured]) > 0.85 * np.median(levels):
+        return []
+    return phrase
+
+
+def bass_recovery(y, template, offset, hits, secondary, previews=None):
+    """Verify quiet phrases and displaced peaks with the learned cue's bass."""
+    bass = filtered(template, (45, 200))
+    if len(hits) < 8 or np.linalg.norm(bass) < 0.6 * np.linalg.norm(template):
+        return []
+    w = bass[28 * MS : 108 * MS]
+    power = w @ w
+    if power <= 1e-9:
+        return []
+    times = np.array(sorted(t for t, _ in hits))
+
+    def matches(start, end):
+        left = max(0, (int(start) - 200) * MS)
+        x = filtered(y[left : (int(end) + 200) * MS], (45, 200))
+        dots = signal.oaconvolve(x, w[::-1], mode="valid")
+        e = np.cumsum(np.r_[0.0, x * x], dtype=np.float64)
+        corr = dots / np.sqrt(power * (e[len(w) :] - e[: -len(w)]) + 1e-10)
+        idx = signal.find_peaks(corr, height=0.55, distance=MS * 125)[0]
+        return {
+            round((left + i) / MS + offset - 28): (
+                float(corr[i]),
+                float(dots[i] / power),
+            )
+            for i in idx
+            if 0.55 * power <= dots[i] <= 2 * power
+        }
+
+    added = {}
+    for j in np.flatnonzero((np.diff(times) >= 4000) & (np.diff(times) <= 30000)):
+        start, end = times[j : j + 2]
+        following = times[j + 1 : j + 6]
+        found = matches(start, min(end + 5000, following[-1]))
+        phrase = quiet_preview(found, start, following)
+        if phrase and previews is not None:
+            previews.append(phrase)
+        for t in phrase:
+            if t != end:
+                added[t] = found[t][0]
+
+    # A strong secondary peak can lose to a nearby peak subsequently rejected.
+    # Require the same long/short rhythm in the surrounding cycles.
+    for sample, c in secondary:
+        t = round(sample / MS)
+        i = times.searchsorted(t)
+        if i < 3 or i + 3 > len(times):
+            continue
+        d = (times[i] - times[i - 1]) / 3
+        if not 130 <= d <= 600 or abs(t - times[i - 1] - d) > 5:
+            continue
+        expected = t + d * np.array([-4, -2, -1, 2, 3, 4])
+        if np.max(abs(times[i - 3 : i + 3] - expected)) > 22:
+            continue
+        if any(abs(t - k) <= 2 for k in matches(t, t)):
+            added[t] = c
+    return sorted(added.items())
+
+
 def scan(y, band, template, diagnostics=None):
     w = filtered(template, band)[20 * MS : 68 * MS]
     results = []
     weak = []
+    displaced = []
     # Changing the template length supplies no new evidence for a short click.
     tail = filtered(template, band)[28 * MS :] ** 2
     sustained = tail[48 * MS :].sum() > 0.10 * tail.sum()
@@ -326,6 +445,8 @@ def scan(y, band, template, diagnostics=None):
                 c = float(corr[i - 8 * MS])
                 if start <= at < end and c >= 0.20 and scale[i] > 0.20:
                     weak.append((at, c))
+                    if c >= 0.5 and scale[i] >= 0.34 and strength[i] >= 5:
+                        displaced.append((at, c))
         idx = signal.find_peaks(strength, height=4.6, distance=45 * MS)[0]
         idx = idx[(idx >= 8 * MS) & (idx < len(corr) + 8 * MS)]
         for i in idx:
@@ -350,6 +471,14 @@ def scan(y, band, template, diagnostics=None):
             if start <= at < end:
                 results.append((round(at / MS), c, score))
     recovered = recover(y, band, template, results, weak, offset)
+    if sustained and band[0] <= 100:
+        accepted = [(t, c) for t, c, _ in results] + recovered
+        previews = []
+        extra = bass_recovery(y, template, offset, accepted, displaced, previews)
+        recovered = sorted(recovered + extra)
+        if diagnostics is not None:
+            diagnostics["bass_recovered_ms"] = [t for t, _ in extra]
+            diagnostics["quiet_previews_ms"] = previews
     if diagnostics is not None:
         diagnostics["recovered_ms"] = [t for t, _ in recovered]
     return sorted([(t, c) for t, c, _ in results] + recovered)

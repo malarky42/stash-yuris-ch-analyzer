@@ -34,7 +34,13 @@
     const analyzer = picker("Analyzer");
     const select = picker("Motion profile");
     const speed = picker("Speed limit");
-    const inputs = [analyzer, select, speed];
+    const preview = picker("Quiet preview strokes (experimental)");
+    const inputs = [analyzer, select, speed, preview];
+    function showPreview() {
+      preview.parentElement.hidden = analyzer.value !== "audio_v3";
+    }
+    analyzer.onchange = showPreview;
+    showPreview();
     const submit = document.createElement("button");
     submit.type = "submit";
     submit.className = "btn btn-primary btn-sm ml-2";
@@ -90,6 +96,12 @@
         for (const limit of speeds) speed.add(new Option(limit + " mm/s", String(limit)));
         if (!profiles.length) throw Error(["No valid profiles found.", ...warnings].join(" "));
         if (Object.hasOwn(engines, saved.engine)) analyzer.value = saved.engine;
+        preview.add(new Option("Off", "0"));
+        preview.add(new Option("25% travel", "25"));
+        preview.add(new Option("Full travel", "100"));
+        preview.value = [0, 25, 100].includes(saved.quiet_preview_percent)
+          ? String(saved.quiet_preview_percent) : "25";
+        showPreview();
         if (profiles.includes(saved.profile)) select.value = saved.profile;
         speed.value = String(speeds.includes(saved.speed_mm_s) ? saved.speed_mm_s : default_speed);
         submit.disabled = false;
@@ -108,7 +120,8 @@
     form.onsubmit = async event => {
       event.preventDefault();
       if (submit.disabled) return;
-      const choices = {engine: analyzer.value, profile: select.value, speed_mm_s: Number(speed.value)};
+      const choices = {engine: analyzer.value, profile: select.value, speed_mm_s: Number(speed.value),
+        quiet_preview_percent: Number(preview.value)};
       try { localStorage.setItem(preferenceKey, JSON.stringify(choices)); } catch {}
       inputs.forEach(input => { input.disabled = true; });
       submit.disabled = true;

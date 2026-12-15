@@ -13,7 +13,7 @@ Generate a funscript from a recurring cue in a scene’s audio. The plugin compa
 
 **Upgrading from 1.2.0 or earlier** — Stash treats `yuri_ch_analyzer` as a separate plugin. Back up any modified presets, install the new ID, then disable the old `ch_audio` entry before generating scripts. Refresh the browser. Existing media and scripts require no migration. The new plugin reuses a compatible `ch-audio-deps` folder when present.
 
-For a manual install, extract [the plugin ZIP](packages/yuri_ch_analyzer-1.5.1.zip) **inside a folder named yuri_ch_analyzer** under your Stash plugins directory. The descriptor belongs at `yuri_ch_analyzer/yuri_ch_analyzer.yml`. For Docker, use a persistent plugins mount.
+For a manual install, extract [the plugin ZIP](packages/yuri_ch_analyzer-1.6.0.zip) **inside a folder named yuri_ch_analyzer** under your Stash plugins directory. The descriptor belongs at `yuri_ch_analyzer/yuri_ch_analyzer.yml`. For Docker, use a persistent plugins mount.
 
 ## Requirements
 
@@ -62,6 +62,12 @@ Both analyzers require at least 48 seconds of material. Neither uses an existing
 ## Saved analysis
 
 After saving a script, the plugin writes a compact JSON file beside the video, for example movie.yuri.audio_v1.json. Each engine keeps its own timestamps in milliseconds, summary diagnostics, source size, modification time, engine revision and checksum. The sidecar contains no media or file paths. Changing the speed or profile reuses the timeline. Delete the sidecar to force a fresh analysis. Missing, outdated or damaged files trigger a fresh scan. A sidecar write failure leaves the generated script usable.
+
+## Quiet previews (experimental)
+
+Audio v3 can mark softer bass phrases in a gap before a louder regular passage. It looks for repeated groups of three or a steady run that continues into the next passage. It cannot read an on-screen rest instruction or determine creator intent.
+
+The default is 25% travel, which shortens preview strokes around the midpoint. Choose Off to omit marked beats or Full travel to use the normal profile. The picker remembers your choice. Off still allows the profile's normal return motion between surrounding beats. Changing the selection reuses the same analysis. The v3 sidecar records the groups in `diagnostics.quiet_previews_ms`.
 
 ## Speed limits
 

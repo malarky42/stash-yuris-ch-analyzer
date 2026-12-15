@@ -36,7 +36,7 @@ def unified(path):
 ENGINES = {
     "audio_v1": ("Audio v1 · Recurring click", 1, clicks),
     "audio_v2": ("Audio v2 · Bass kick (experimental)", 1, kicks),
-    "audio_v3": ("Audio v3 · Unified waveform (experimental)", 2, unified),
+    "audio_v3": ("Audio v3 · Unified waveform (experimental)", 3, unified),
 }
 
 
@@ -44,7 +44,7 @@ def valid(data, duration):
     if not isinstance(data, dict):
         return False
     length, hits = data.get("duration_s"), data.get("hits_ms")
-    return (
+    if not (
         type(length) in (int, float)
         and math.isfinite(length)
         and abs(length - duration) <= 1
@@ -52,7 +52,30 @@ def valid(data, duration):
         and bool(hits)
         and all(type(t) is int and 0 <= t <= round(length * 1000) for t in hits)
         and all(a < b for a, b in pairwise(hits))
-    )
+    ):
+        return False
+    diagnostics = data.get("diagnostics", {})
+    if not isinstance(diagnostics, dict):
+        return False
+    groups = diagnostics.get("quiet_previews_ms", [])
+    if not isinstance(groups, list):
+        return False
+    if groups:
+        order = {t: i for i, t in enumerate(hits)}
+        previous = -1
+        for group in groups:
+            if (
+                not isinstance(group, list)
+                or not group
+                or any(type(t) is not int for t in group)
+            ):
+                return False
+            first = order.get(group[0], -1)
+            end = first + len(group)
+            if first <= previous + 1 or end >= len(hits) or hits[first:end] != group:
+                return False
+            previous = end - 1
+    return True
 
 
 def digest(payload):
