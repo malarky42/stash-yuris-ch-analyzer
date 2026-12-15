@@ -1,0 +1,64 @@
+# Yuri's CH Analyzer
+
+Generate a funscript from a recurring click in a scene’s audio. The plugin compares separated excerpts, learns a shared sound, then scans the recording from the beginning. It works without a visible beat bar or a reference script.
+
+## Install in Stash
+
+1. In **Settings → Plugins**, add a plugin source named **Yuri’s CH Analyzer**. Use a unique local directory such as `yuris-ch` and this source URL.
+
+       https://raw.githubusercontent.com/malarky42/stash-yuris-ch-analyzer/main/index.yml
+
+2. Install **CH Audio Funscript** from the new source. Reload plugins and refresh the browser.
+3. In **Settings → Plugins → CH Audio Funscript**, select **Check dependencies**. Review any proposed installation steps before confirming.
+
+If you already installed a manual copy, avoid loading two copies of `ch_audio`. Keep your existing copy until you have a backup and can switch to the new source.
+
+For a manual install, extract [the plugin ZIP](packages/ch_audio-1.2.0.zip) **inside a folder named ch_audio** under your Stash plugins directory. The descriptor belongs at `ch_audio/ch_audio.yml`. For Docker, use a persistent plugins mount.
+
+## Requirements
+
+Use **Settings → Plugins → Reload Plugins**, refresh the browser, then find **CH Audio Funscript** under **Plugins**. Select **Check dependencies**. The plugin needs a working python3 interpreter to start the check. Use Python 3.11 or newer.
+
+The check reports the plugin process UID, installed library versions, FFmpeg availability, private storage permissions, pip and system package access. It does not install anything. Package access is estimated from the process identity, available commands and filesystem permissions. The check does not test repository connectivity or access to individual scene folders.
+
+When setup is possible, review the proposed steps and press **Install dependencies** to confirm. Stash queues the work and checks again afterward. With pip, prebuilt NumPy and SciPy packages are stored in the Stash configuration directory under ch-audio-deps, separated by Python version and platform. Persist that directory across container replacements. On Alpine without pip the installer can use apk. On Debian it can add pip with apt-get. Missing FFmpeg requires system package access. System packages need a writable container with root access and may be lost on recreation. Scene generation never installs packages.
+
+The Stash process needs NumPy 2 and SciPy 1.16 or newer, FFmpeg on PATH, a writable media folder and writable temporary storage. Budget about 346 MB of temporary disk per hour of video. The renderer, detector and two Favorite presets are bundled. No CH Player installation, API key or separate service is needed.
+
+## Manual fallback
+
+Check inside the Stash runtime with these commands.
+
+    python3 -c "import numpy, scipy; print(numpy.__version__, scipy.__version__)"
+    ffmpeg -version
+
+For a dedicated virtual environment, install the dependencies there and change the first exec entry in ch_audio.yml from python3 to the absolute path to that environment's Python executable. Keep the environment outside the plugin folder.
+
+    python3 -m venv /opt/ch-audio
+    /opt/ch-audio/bin/python -m pip install "numpy>=2,<3" "scipy>=1.16,<2"
+
+Use a Python version supported by the installed dependencies. For a container, include the dependencies in the image so they survive recreation. In Stash, use **Settings → Plugins → Reload Plugins**, then refresh the scene page.
+
+## Generate
+
+Open the three-dot **Operations** menu in the scene’s left pane and select **Audio funscript…**. Choose a profile and press **Generate · 800 mm/s**. Favorite 1 - Simplified is selected initially. The choices also include Favorite 1, Adaptive, Faithful, Alternate and Cycle. The speed budget is 708 points/s using CH Player's 112.993 mm travel. This sets the script planning limit only.
+
+Keep the scene page open to see the result. Stash runs the task in its queue even if you navigate away. The latest result per scene is saved under ch-audio-results in the Stash configuration folder. A completed job can report a no-click result in the scene UI. After saving, the plugin queues a folder rescan. A follow-up checks the scan completed successfully and requests only interactive heatmaps and speeds for the selected scene. Refresh the scene after the Generate job finishes.
+
+New scripts use `metadata.creator` set to “Yuri's CH Analyzer” and include “Created with AI Assistance” in `metadata.tags`. These fields are stored in the funscript. The plugin does not edit Stash scene tags.
+
+For movie.mp4, the new file is movie.funscript. Its predecessor becomes movie.old.funscript. Any older backup is preserved as movie.old.2.funscript, then .3 and so on. File contents are preserved even on shares without hard links. Use a single regular media file per scene with its normal same-name sidecar. A script reported by Stash but absent from that location blocks generation. Avoid concurrent edits while generating.
+
+The detector needs at least 48 seconds of material and a common sound in several separated excerpts. It does not use an existing script or visual timing. If no recurring audio click is found, existing files stay untouched. Repeated music samples can still resemble a click. Review generated scripts before use.
+
+## Development
+
+Run the following in a Python 3.11+ virtual environment with Node.js available for the JavaScript syntax checks.
+
+    python -m pip install "numpy>=2,<3" "scipy>=1.16,<2" pytest
+    python -m pytest -q
+    node --check ch_audio/scene.js
+    node --check ch_audio/settings.js
+    python build.py
+
+The tests use synthetic input and temporary files. The build packages only the files listed in build.py. For a new release, update the descriptor version, index date in build.py and manual download link. Rebuild and commit the ZIP with index.yml. CI checks that the committed package and SHA-256 digest match the source.
