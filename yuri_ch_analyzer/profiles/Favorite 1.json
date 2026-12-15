@@ -1,6 +1,5 @@
 {
   "order": 20,
-  "speed_mm_s": 800,
   "generation": {
     "strategy": "Adaptive",
     "low": 0,

@@ -13,7 +13,7 @@ Generate a funscript from a recurring click in a scene’s audio. The plugin com
 
 **Upgrading from 1.2.0 or earlier** — Stash treats `yuri_ch_analyzer` as a separate plugin. Back up any modified presets, install the new ID, then disable the old `ch_audio` entry before generating scripts. Refresh the browser. Existing media and scripts require no migration. The new plugin reuses a compatible `ch-audio-deps` folder when present.
 
-For a manual install, extract [the plugin ZIP](packages/yuri_ch_analyzer-1.3.0.zip) **inside a folder named yuri_ch_analyzer** under your Stash plugins directory. The descriptor belongs at `yuri_ch_analyzer/yuri_ch_analyzer.yml`. For Docker, use a persistent plugins mount.
+For a manual install, extract [the plugin ZIP](packages/yuri_ch_analyzer-1.4.0.zip) **inside a folder named yuri_ch_analyzer** under your Stash plugins directory. The descriptor belongs at `yuri_ch_analyzer/yuri_ch_analyzer.yml`. For Docker, use a persistent plugins mount.
 
 ## Requirements
 
@@ -23,7 +23,7 @@ The check reports the plugin process UID, installed library versions, FFmpeg ava
 
 When setup is possible, review the proposed steps and press **Install dependencies** to confirm. Stash queues the work and checks again afterward. With pip, prebuilt NumPy and SciPy packages are stored in the Stash configuration directory under `yuri-ch-analyzer-deps`, separated by Python version and platform. Persist that directory across container replacements. On Alpine without pip the installer can use apk. On Debian it can add pip with apt-get. Missing FFmpeg requires system package access. System packages need a writable container with root access and may be lost on recreation. Scene generation never installs packages.
 
-The Stash process needs NumPy 2 and SciPy 1.16 or newer, FFmpeg on PATH, a writable media folder and writable temporary storage. Budget about 346 MB of temporary disk per hour of video. The renderer, detector and six profiles are bundled. No CH Player installation, API key or separate service is needed.
+The Stash process needs NumPy 2 and SciPy 1.16 or newer, FFmpeg on PATH, a writable media folder and writable temporary storage. Budget about 346 MB of temporary disk per hour of video for Audio v1 or 461 MB for Audio v2. The renderer, detector and six profiles are bundled. No CH Player installation, API key or separate service is needed.
 
 ## Manual fallback
 
@@ -41,31 +41,41 @@ Use a Python version supported by the installed dependencies. For a container, i
 
 ## Generate
 
-Open the three-dot **Operations** menu in the scene’s left pane and select **Audio funscript…**. Choose a profile and press **Generate · 800 mm/s**. Favorite 1 - Simplified is selected initially. The choices also include Favorite 1, Adaptive, Faithful, Alternate and Cycle. The speed budget is 708 points/s using CH Player's 112.993 mm travel. This sets the script planning limit only.
+Open the three-dot **Operations** menu in the scene’s left pane and select **Audio funscript…**. Choose an analyzer, motion profile and speed limit, then press **Generate**. The browser remembers the last submitted choices. The defaults are Audio v1, Favorite 1 - Simplified and 800 mm/s (708 points/s at CH Player's 112.993 mm travel).
+
+- **Audio v1 · Recurring click** uses the original detector. Try this first for a consistent click across songs.
+- **Audio v2 · Bass kick (experimental)** adapts CH Scripting's Audio Analysis v1 for a repeated bass kick. It combines three frequency bands, checks matches against the local background and recovers obscured pairs only when their timing holds across four window sizes. It can mistake musical drums for cues. Verify representative sections before relying on it. Both engines use FFmpeg and run locally without visual analysis.
 
 Keep the scene page open to see the result. Stash runs the task in its queue even if you navigate away. The latest result per scene is saved under yuri-ch-analyzer-results in the Stash configuration folder. A completed job can report a no-click result in the scene UI. After saving, the plugin adds **Scripted by Yuri** to the scene, creating the tag if needed. Existing tags are preserved. If tagging fails, the plugin shows a warning and still queues the folder rescan. A follow-up checks the scan completed successfully and requests only interactive heatmaps and speeds for the selected scene. Refresh the scene after the Generate job finishes.
 
-New scripts use `metadata.creator` set to “Yuri's CH Analyzer” and include “Created with AI Assistance” in `metadata.tags`. These fields are stored in the funscript. The plugin does not edit Stash scene tags.
+New scripts use `metadata.creator` set to “Yuri's CH Analyzer” and include “Created with AI Assistance” in `metadata.tags`. The funscript also records the engine, revision, profile and speed in `metadata.yuri_ch_analyzer`.
 
 For movie.mp4, the new file is movie.funscript. Its predecessor becomes movie.old.funscript. Any older backup is preserved as movie.old.2.funscript, then .3 and so on. File contents are preserved even on shares without hard links. Use a single regular media file per scene with its normal same-name sidecar. A script reported by Stash but absent from that location blocks generation. Avoid concurrent edits while generating.
 
-The detector needs at least 48 seconds of material and a common sound in several separated excerpts. It does not use an existing script or visual timing. If no recurring audio click is found, existing files stay untouched. Repeated music samples can still resemble a click. Review generated scripts before use.
+Both analyzers require at least 48 seconds of material. Neither uses an existing script or visual timing. If no recurring audio click is found, existing files stay untouched. Repeated music samples can still resemble a click. Review generated scripts before use.
+
+## Saved analysis
+
+After saving a script, the plugin writes a compact JSON file beside the video, for example movie.yuri.audio_v1.json. Each engine keeps its own timestamps in milliseconds, summary diagnostics, source size, modification time, engine revision and checksum. The sidecar contains no media or file paths. Changing the speed or profile reuses the timeline. Delete the sidecar to force a fresh analysis. Missing, outdated or damaged files trigger a fresh scan. A sidecar write failure leaves the generated script usable.
+
+## Speed limits
+
+Edit [speed_limits.json](yuri_ch_analyzer/speed_limits.json) to change the available speeds and default. Use unique integers from 1 to 800 mm/s. The default must be in the list. Explicit speed choices override legacy profile speeds. Back up custom settings before updating the plugin.
 
 ## Profiles
 
 Each JSON file in [profiles](yuri_ch_analyzer/profiles) defines one menu choice. Copy a file in the installed plugin’s `profiles/` directory, give it a new filename and reopen **Audio funscript…**. The filename without `.json` is the label. Remove the file to remove the choice. Keep a separate copy of customizations before updating the plugin.
 
-For example, save this as `Reduced speed.json` to add an Adaptive profile at 600 mm/s.
+For example, save this as `Narrow range.json` to add an Adaptive profile with a reduced range.
 
 ```json
 {
   "order": 15,
-  "speed_mm_s": 600,
   "generation": {"strategy": "Adaptive", "low": 10, "high": 90, "rest": 50}
 }
 ```
 
-The lowest order is selected first. A missing order sorts at 1000, with ties sorted by filename. Speed is required and must be an integer from 1 to 800. All shipped profiles use 800 mm/s. The [renderer](yuri_ch_analyzer/renderer.py) validates generation parameters and supplies omitted defaults. Strategies are Adaptive, Alternate, Cycle and Faithful. Faithful accepts only the strategy field. Invalid profiles are skipped with a warning. The server loads the selected profile again before analysis.
+The lowest order is selected first. A missing order sorts at 1000, with ties sorted by filename. The [renderer](yuri_ch_analyzer/renderer.py) validates generation parameters and supplies omitted defaults. Strategies are Adaptive, Alternate, Cycle and Faithful. Faithful accepts only the strategy field. Invalid profiles are skipped with a warning. The server loads the selected profile again before analysis.
 
 ## Community plugin compatibility
 

@@ -20,12 +20,21 @@
     close.onclick = () => root.close();
     const form = document.createElement("form");
     form.className = "mt-3";
-    const label = document.createElement("label");
-    label.textContent = "Scripting profile";
-    const select = document.createElement("select");
-    select.className = "form-control form-control-sm";
-    label.className = "w-100";
-    label.append(select);
+    const preferenceKey = "yuri_ch_analyzer.preferences";
+    function picker(title) {
+      const label = document.createElement("label");
+      label.textContent = title;
+      const input = document.createElement("select");
+      input.className = "form-control form-control-sm";
+      label.className = "w-100 mb-3";
+      label.append(input);
+      form.append(label);
+      return input;
+    }
+    const analyzer = picker("Analyzer");
+    const select = picker("Motion profile");
+    const speed = picker("Speed limit");
+    const inputs = [analyzer, select, speed];
     const submit = document.createElement("button");
     submit.type = "submit";
     submit.className = "btn btn-primary btn-sm ml-2";
@@ -39,7 +48,7 @@
     const controls = document.createElement("div");
     controls.className = "d-flex justify-content-end";
     controls.append(close, submit);
-    form.append(label, note, controls);
+    form.append(note, controls);
     root.append(heading, form, status);
     document.body.append(root);
 
@@ -67,18 +76,22 @@
     async function open() {
       if (!root.open) root.showModal();
       if (loading || select.disabled) return;
-      const previous = select.value;
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem(preferenceKey)) || {}; } catch {}
+
       submit.disabled = true;
-      select.replaceChildren();
+      inputs.forEach(input => input.replaceChildren());
       loading = true;
-      show("Loading profiles…");
+      show("Loading options…");
       try {
-        const {profiles, speeds, warnings} = await invoke({operation: "profiles"});
+        const {profiles, engines, speeds, default_speed, warnings} = await invoke({operation: "profiles"});
+        for (const [id, title] of Object.entries(engines)) analyzer.add(new Option(title, id));
         for (const name of profiles) select.add(new Option(name, name));
+        for (const limit of speeds) speed.add(new Option(limit + " mm/s", String(limit)));
         if (!profiles.length) throw Error(["No valid profiles found.", ...warnings].join(" "));
-        if (profiles.includes(previous)) select.value = previous;
-        select.onchange = () => { submit.textContent = "Generate · " + speeds[select.value] + " mm/s"; };
-        select.onchange();
+        if (Object.hasOwn(engines, saved.engine)) analyzer.value = saved.engine;
+        if (profiles.includes(saved.profile)) select.value = saved.profile;
+        speed.value = String(speeds.includes(saved.speed_mm_s) ? saved.speed_mm_s : default_speed);
         submit.disabled = false;
         show(warnings.join(" "), warnings.length > 0);
         select.focus();
@@ -95,14 +108,17 @@
     form.onsubmit = async event => {
       event.preventDefault();
       if (submit.disabled) return;
-      select.disabled = submit.disabled = true;
+      const choices = {engine: analyzer.value, profile: select.value, speed_mm_s: Number(speed.value)};
+      try { localStorage.setItem(preferenceKey, JSON.stringify(choices)); } catch {}
+      inputs.forEach(input => { input.disabled = true; });
+      submit.disabled = true;
       const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
         n => n.toString(16).padStart(2, "0")).join("");
       const args = {scene_id: scene, token};
       show("Queuing analysis…");
       try {
         const {runPluginTask: id} = await call(task, {
-          args: {...args, operation: "generate", profile: select.value}
+          args: {...args, operation: "generate", ...choices}
         });
         show("Analyzing scene audio…");
         const state = await waitFor(id);
@@ -121,7 +137,10 @@
           return show(result.message + " Heatmap generation did not complete. Check Stash tasks.", true);
         show(result.message + " Stash finished the heatmap and speeds job.");
       } catch (e) { show(e.message, true); }
-      finally { select.disabled = submit.disabled = false; }
+      finally {
+        inputs.forEach(input => { input.disabled = false; });
+        submit.disabled = false;
+      }
     };
     return {scene, open, close() { scope.abort(); root.remove(); }};
   }

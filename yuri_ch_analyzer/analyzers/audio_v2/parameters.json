@@ -1,0 +1,132 @@
+{
+  "name": "Audio Analysis v1",
+  "sample_rate": 32000,
+  "learning": {
+    "min_correlation": 0.88,
+    "before_ms": 250,
+    "after_ms": 230,
+    "minimum_examples": 8,
+    "seed_lead_ms": 7.5
+  },
+  "bands": [
+    {
+      "hz": [
+        60,
+        1200
+      ],
+      "order": 3,
+      "ms": 80,
+      "weight": 0.28
+    },
+    {
+      "hz": [
+        180,
+        1600
+      ],
+      "order": 2,
+      "ms": 80,
+      "weight": 0.32
+    },
+    {
+      "hz": [
+        380,
+        3100
+      ],
+      "order": 3,
+      "ms": 20,
+      "weight": 0.4
+    }
+  ],
+  "attack": {
+    "height": 0.22,
+    "distance_ms": 33,
+    "energy_floor": 0.00002
+  },
+  "white": {
+    "fft": 4096,
+    "hop": 2048,
+    "edge": 512,
+    "hz": [
+      65,
+      1600
+    ],
+    "smooth_bins": 5,
+    "template_weight": 0.3,
+    "floor": 4,
+    "height": 0.027,
+    "distance_ms": 40
+  },
+  "joint": {
+    "distance_ms": 2,
+    "scale": 0.245,
+    "score": 0.055
+  },
+  "attack_rules": [
+    {
+      "joint": true,
+      "mix": 0.29,
+      "low": 3.45,
+      "mid": 1.65
+    },
+    {
+      "joint": true,
+      "mix": 0.43,
+      "low": 1.9,
+      "mid": 1.8
+    },
+    {
+      "mix": 0.48,
+      "low": 3.5,
+      "mid": 2.55
+    },
+    {
+      "mix": 0.35,
+      "low": 5.5,
+      "mid": 2.7,
+      "edge": 0.38
+    }
+  ],
+  "secondary": {
+    "distance_ms": 80,
+    "scale": 0.235,
+    "score": 0.056,
+    "rules": [
+      {
+        "mid": 2.25,
+        "low": 1.8
+      },
+      {
+        "mid": 1.85,
+        "low": 3.8
+      },
+      {
+        "mid": 1.8,
+        "low": 2,
+        "edge": 0.42,
+        "score": 0.078
+      }
+    ]
+  },
+  "recovery": {
+    "distance_ms": 80,
+    "scale": 0.5,
+    "score": 0.09,
+    "low": 3.5,
+    "pair_ms": 300,
+    "windows": [
+      8192,
+      12288,
+      16384,
+      24576
+    ],
+    "max_drift_ms": 1
+  },
+  "discovery": {
+    "rise_ms": 12,
+    "energy_floor": 0.003,
+    "minimum_gain": 0.35,
+    "minimum_power": 0.0005,
+    "spacing_ms": 165,
+    "limit": 4800
+  }
+}

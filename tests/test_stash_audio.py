@@ -69,13 +69,16 @@ def test_failed_replace_retains_current_script(monkeypatch, tmp_path):
     assert target.read_bytes() == b"original"
 
 
+@pytest.mark.parametrize("speed", task.speed_limits()[0])
 @pytest.mark.parametrize("profile", task.read_profiles()[0])
-def test_rendered_speed_and_hits(profile, monkeypatch):
+def test_rendered_speed_and_hits(profile, speed, monkeypatch):
     monkeypatch.syspath_prepend(str(task.HERE))
     hits = [1 + i * 0.15 for i in range(70)]
-    data = {"duration_s": 60, "candidates": [{"time_s": t} for t in hits]}
-    points = task.render(data, task.select_profile(profile))["actions"]
-    limit = task.select_profile(profile).limit
+    data = {"duration_s": 60, "hits_ms": [round(t * 1000) for t in hits]}
+    points = task.render(data, task.select_profile(profile), speed, "audio_v1")[
+        "actions"
+    ]
+    limit = task.position_limit(speed)
     assert {round(t * 1000) for t in hits} <= {a["at"] for a in points}
     for a, b in itertools.pairwise(points):
         assert abs(a["pos"] - b["pos"]) * 1000 <= limit * (b["at"] - a["at"])
@@ -155,7 +158,8 @@ def test_add_scene_tag(monkeypatch, existing):
             return {"tagCreate": tag}
         assert "bulkSceneUpdate" in text
         assert variables["input"] == {
-            "ids": ["12"], "tag_ids": {"mode": "ADD", "ids": ["7"]}
+            "ids": ["12"],
+            "tag_ids": {"mode": "ADD", "ids": ["7"]},
         }
         return {"bulkSceneUpdate": [{"id": "12"}]}
 
@@ -167,12 +171,20 @@ def test_add_scene_tag(monkeypatch, existing):
 def test_creator_and_tag(monkeypatch):
     monkeypatch.syspath_prepend(str(task.HERE))
     result = task.render(
-        {"duration_s": 60, "candidates": [{"time_s": t} for t in range(1, 50)]},
+        {"duration_s": 60, "hits_ms": list(range(1000, 50000, 1000))},
         next(iter(task.read_profiles()[0].values())),
+        600,
+        "audio_v2",
     )
     assert result["metadata"] == {
         "creator": "Yuri's CH Analyzer",
         "tags": ["Created with AI Assistance"],
+        "yuri_ch_analyzer": {
+            "engine": "audio_v2",
+            "revision": 1,
+            "profile": next(iter(task.read_profiles()[0])),
+            "speed_mm_s": 600,
+        },
     }
 
 
@@ -236,10 +248,12 @@ def test_profile_files_are_the_menu(tmp_path, monkeypatch):
     req = {"args": {"operation": "profiles"}, "server_connection": {}}
     assert task.run(req) == {
         "profiles": ["Zeta", "Alpha"],
-        "speeds": {"Zeta": 600, "Alpha": 800},
+        "speeds": task.speed_limits()[0],
+        "default_speed": task.speed_limits()[1],
+        "engines": {key: v[0] for key, v in task.ENGINES.items()},
         "warnings": [],
     }
-    assert task.select_profile("Zeta").limit == 531
+    assert task.select_profile("Zeta").legacy_speed == 600
     a.unlink()
     add("Bad", 1, 801)
     (tmp_path / "Broken.json").write_text("{")

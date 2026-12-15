@@ -1,6 +1,6 @@
 name: Yuri's CH Analyzer
 description: Generate a scene script from a recurring audio click.
-version: "1.3.0"
+version: "1.4.0"
 exec:
   - python3
   - "{pluginDir}/task.py"
@@ -11,7 +11,7 @@ tasks:
     defaultArgs:
       operation: install
   - name: Generate audio funscript
-    description: Use Operations > Audio funscript on a scene to select a profile.
+    description: Use Operations > Audio funscript on a scene to select an analyzer, profile and speed.
     defaultArgs:
       operation: generate
 ui:

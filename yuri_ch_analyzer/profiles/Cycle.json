@@ -1,6 +1,5 @@
 {
   "order": 60,
-  "speed_mm_s": 800,
   "generation": {
     "strategy": "Cycle",
     "low": 0,

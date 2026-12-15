@@ -12,6 +12,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
+from analyzers import ENGINES, Sidecar, valid
+
 HERE = Path(__file__).resolve().parent
 PROFILE_DIR = HERE / "profiles"
 NO_CLICK = "No recurring audio click found. No funscript was changed."
@@ -24,12 +26,33 @@ class Problem(Exception):
 class Profile(NamedTuple):
     name: str
     order: int
-    speed: int
     generation: object
+    legacy_speed: int | None = None
 
-    @property
-    def limit(self):
-        return int(self.speed * 100 / 112.993)
+
+def speed_limits():
+    try:
+        config = json.loads(
+            (HERE / "speed_limits.json").read_text(encoding="utf-8-sig")
+        )
+        speeds, default = config["limits_mm_s"], config["default"]
+        if (
+            not isinstance(speeds, list)
+            or type(default) is not int
+            or default not in speeds
+            or any(type(v) is not int or not 1 <= v <= 800 for v in speeds)
+            or len(speeds) != len(set(speeds))
+        ):
+            raise ValueError
+        return speeds, default
+    except (TypeError, KeyError, OSError, ValueError) as e:
+        raise Problem(
+            "Check speed_limits.json. Use unique integer speeds from 1 to 800 and a listed default."
+        ) from e
+
+
+def position_limit(speed):
+    return int(speed * 100 / 112.993)
 
 
 def read_profiles():
@@ -49,11 +72,10 @@ def read_profiles():
             }:
                 raise ValueError("Unknown profile fields")
             order = data.get("order", 1000)
-            speed = data["speed_mm_s"]
-            if (
-                type(order) is not int
-                or type(speed) is not int
-                or not 1 <= speed <= 800
+            speed = data.get("speed_mm_s")
+            if type(order) is not int or (
+                "speed_mm_s" in data
+                and (type(speed) is not int or not 1 <= speed <= 800)
             ):
                 raise ValueError("Use an integer order and speed_mm_s from 1 to 800")
             opts = data["generation"]
@@ -66,7 +88,7 @@ def read_profiles():
             if opts["strategy"] == "Faithful" and len(opts) > 1:
                 raise ValueError("Faithful uses fixed movement parameters")
             profiles.append(
-                Profile(path.stem, order, speed, renderer.Generation(**opts))
+                Profile(path.stem, order, renderer.Generation(**opts), speed)
             )
         except (ValueError, TypeError, KeyError, OSError) as exc:
             warnings.append(f"Skipped {path.name}: {exc}")
@@ -133,13 +155,14 @@ def source(conn, scene):
     return path, float(video["duration"])
 
 
-def render(data, profile):
-    hits = [round(h["time_s"] * 1000) for h in data["candidates"]]
+def render(data, profile, speed, engine):
+    hits = data["hits_ms"]
+    limit = position_limit(speed)
     if not hits:
         raise Problem(NO_CLICK)
     import renderer
 
-    renderer.MAX_PPS = profile.limit
+    renderer.MAX_PPS = limit
     try:
         seq, _ = renderer.plan_file(
             [t / 1000 for t in hits], data["duration_s"], profile.generation
@@ -153,7 +176,7 @@ def render(data, profile):
         not set(hits).issubset(t for t, _ in points)
         or any(not 0 <= p <= 100 or t < 0 for t, p in points)
         or any(
-            b <= a or abs(y - x) * 1000 > profile.limit * (b - a)
+            b <= a or abs(y - x) * 1000 > limit * (b - a)
             for (a, x), (b, y) in pairwise(points)
         )
     ):
@@ -167,6 +190,12 @@ def render(data, profile):
         "metadata": {
             "creator": "Yuri's CH Analyzer",
             "tags": ["Created with AI Assistance"],
+            "yuri_ch_analyzer": {
+                "engine": engine,
+                "revision": ENGINES[engine][1],
+                "profile": profile.name,
+                "speed_mm_s": speed,
+            },
         },
         "actions": [{"at": t, "pos": p} for t, p in points],
     }
@@ -247,11 +276,15 @@ def tag_scene(conn, scene):
         "{tags{id}}}",
         {"name": SCENE_TAG},
     )["findTags"]["tags"]
-    tag = tags[0] if tags else query(
-        conn,
-        "mutation($name:String!){tagCreate(input:{name:$name}){id}}",
-        {"name": SCENE_TAG},
-    ).get("tagCreate")
+    tag = (
+        tags[0]
+        if tags
+        else query(
+            conn,
+            "mutation($name:String!){tagCreate(input:{name:$name}){id}}",
+            {"name": SCENE_TAG},
+        ).get("tagCreate")
+    )
     if not tag:
         raise Problem("Could not create scene tag.")
     # ADD leaves unrelated tags (including concurrent edits) untouched.
@@ -264,37 +297,50 @@ def tag_scene(conn, scene):
         raise Problem("Could not update scene tags.")
 
 
-def generate(conn, scene, profile):
+def generate(conn, scene, profile, engine="audio_v1", speed=None):
     profile = select_profile(profile)
+    if not isinstance(engine, str) or engine not in ENGINES:
+        raise Problem("Unknown analyzer. Reopen the picker.")
+    speeds, default = speed_limits()
+    if speed is None:
+        speed = profile.legacy_speed or default
+    elif type(speed) is not int or speed not in speeds:
+        raise Problem("Invalid speed limit. Reopen the picker.")
     path, duration = source(conn, scene)
     target = path.with_suffix(".funscript")
     expected = fingerprint(target)
     video = fingerprint(path)
-    if not shutil.which("ffmpeg"):
-        raise Problem("FFmpeg is missing from the Stash server PATH.")
-    try:
-        from beatbar.audio_scene import analyze_source
-    except ImportError as e:
-        raise Problem(
-            "Install NumPy and SciPy for the plugin Python interpreter."
-        ) from e
     if duration < 48:
         raise Problem("Audio discovery needs at least 48 seconds. No file changed.")
-    try:
-        data = analyze_source(path)
-    except ValueError as e:
-        raise Problem(
-            "Could not decode the audio. Check the audio track and duration."
-        ) from e
-    if abs(data["duration_s"] - duration) > 1:
-        raise Problem(
-            "Audio and video durations differ by over a second. Check the source."
-        )
-    script = render(data, profile)
+    cache = Sidecar(path, engine, video)
+    data = cache.read(duration)
+    reused = data is not None
+    if not reused:
+        if not shutil.which("ffmpeg"):
+            raise Problem("FFmpeg is missing from the Stash server PATH.")
+        try:
+            data = ENGINES[engine][2](path)
+        except ImportError as e:
+            raise Problem(
+                "Install NumPy and SciPy for the plugin Python interpreter."
+            ) from e
+        except ValueError as e:
+            raise Problem(
+                "Could not decode audio or resolve hit timing. No file changed."
+            ) from e
+        if not data["hits_ms"]:
+            raise Problem(NO_CLICK)
+        if not valid(data, duration):
+            raise Problem("Check audio duration and hit timing. No file changed.")
+    script = render(data, profile, speed, engine)
     if fingerprint(path) != video or source(conn, scene)[0] != path:
         raise Problem("The scene changed during analysis. Run again.")
     backed = publish(target, expected, script)
-    msg = f"Saved {len(data['candidates'])} hits with {profile.name} at {profile.speed} mm/s."
+    msg = f"Saved {len(data['hits_ms'])} hits with {profile.name} at {speed} mm/s."
+    if reused:
+        msg += " Reused saved analysis."
+    elif not cache.save(data):
+        msg += " Could not save the analysis sidecar."
     if backed:
         msg += " Previous script saved as .old.funscript."
     try:
@@ -345,9 +391,12 @@ def run(req):
     conn = req["server_connection"]
     if args.get("operation") == "profiles":
         profiles, warnings = read_profiles()
+        speeds, default = speed_limits()
         return {
             "profiles": list(profiles),
-            "speeds": {p.name: p.speed for p in profiles.values()},
+            "engines": {name: info[0] for name, info in ENGINES.items()},
+            "speeds": speeds,
+            "default_speed": default,
             "warnings": warnings,
         }
     import ch_setup
@@ -405,7 +454,13 @@ def run(req):
             message = saved
         else:
             ch_setup.activate(conn)
-            message, folder = generate(conn, scene, args.get("profile"))
+            message, folder = generate(
+                conn,
+                scene,
+                args.get("profile"),
+                args.get("engine", "audio_v1"),
+                args.get("speed_mm_s"),
+            )
             saved = message
             jobs = queue_refresh(conn, scene, folder, token)
         ok = True
