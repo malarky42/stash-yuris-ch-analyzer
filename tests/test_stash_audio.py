@@ -41,6 +41,7 @@ def test_click_absence_never_publishes(monkeypatch, tmp_path):
     video.touch()
     target = video.with_suffix(".funscript")
     target.write_bytes(b"keep")
+    monkeypatch.setattr(task, "tag_scene", lambda *_: pytest.fail("tagged on failure"))
     monkeypatch.setattr(task, "source", lambda *_: (video, 90))
     monkeypatch.setattr(task.shutil, "which", lambda *_: "ffmpeg")
     monkeypatch.setattr(
@@ -138,6 +139,29 @@ def test_generation_never_calls_setup(monkeypatch, tmp_path):
             "args": {"operation": "generate", "token": "f" * 32, "scene_id": "1"},
         }
     ) == {"message": "done"}
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_add_scene_tag(monkeypatch, existing):
+    tag = {"id": "7"}
+    created = []
+
+    def query(conn, text, variables):
+        if "findTags" in text:
+            assert variables == {"name": "Scripted by Yuri"}
+            return {"findTags": {"tags": [tag] if existing else []}}
+        if "tagCreate" in text:
+            created.append(variables["name"])
+            return {"tagCreate": tag}
+        assert "bulkSceneUpdate" in text
+        assert variables["input"] == {
+            "ids": ["12"], "tag_ids": {"mode": "ADD", "ids": ["7"]}
+        }
+        return {"bulkSceneUpdate": [{"id": "12"}]}
+
+    monkeypatch.setattr(task, "query", query)
+    task.tag_scene({}, "12")
+    assert created == ([] if existing else ["Scripted by Yuri"])
 
 
 def test_creator_and_tag(monkeypatch):

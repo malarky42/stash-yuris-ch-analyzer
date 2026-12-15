@@ -237,6 +237,33 @@ def publish(target, expected, script):
         return True
 
 
+SCENE_TAG = "Scripted by Yuri"
+
+
+def tag_scene(conn, scene):
+    tags = query(
+        conn,
+        "query($name:String!){findTags(tag_filter:{name:{value:$name,modifier:EQUALS}})"
+        "{tags{id}}}",
+        {"name": SCENE_TAG},
+    )["findTags"]["tags"]
+    tag = tags[0] if tags else query(
+        conn,
+        "mutation($name:String!){tagCreate(input:{name:$name}){id}}",
+        {"name": SCENE_TAG},
+    ).get("tagCreate")
+    if not tag:
+        raise Problem("Could not create scene tag.")
+    # ADD leaves unrelated tags (including concurrent edits) untouched.
+    result = query(
+        conn,
+        "mutation($input:BulkSceneUpdateInput!){bulkSceneUpdate(input:$input){id}}",
+        {"input": {"ids": [scene], "tag_ids": {"mode": "ADD", "ids": [tag["id"]]}}},
+    )
+    if not result.get("bulkSceneUpdate"):
+        raise Problem("Could not update scene tags.")
+
+
 def generate(conn, scene, profile):
     profile = select_profile(profile)
     path, duration = source(conn, scene)
@@ -270,6 +297,10 @@ def generate(conn, scene, profile):
     msg = f"Saved {len(data['candidates'])} hits with {profile.name} at {profile.speed} mm/s."
     if backed:
         msg += " Previous script saved as .old.funscript."
+    try:
+        tag_scene(conn, scene)
+    except Problem:
+        msg += f' Warning: could not apply the "{SCENE_TAG}" scene tag.'
     return msg, path.parent
 
 
